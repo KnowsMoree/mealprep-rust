@@ -1,0 +1,10 @@
+[package]
+name = "common-config"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "common_config"
+
+[dependencies]
+thiserror.workspace = true
