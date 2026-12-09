@@ -1,0 +1,13 @@
+[package]
+name = "mealprep-domain"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "mealprep_domain"
+
+[dependencies]
+chrono.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
