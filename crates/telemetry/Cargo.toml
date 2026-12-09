@@ -1,0 +1,11 @@
+[package]
+name = "common-telemetry"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "common_telemetry"
+
+[dependencies]
+thiserror.workspace = true
+tracing-subscriber.workspace = true
