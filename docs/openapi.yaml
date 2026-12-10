@@ -15,7 +15,7 @@ info:
     400 bad input, 404 missing resource, 409 invalid state transition,
     500 internal failure.
 servers:
-  - url: http://localhost:3000
+  - url: http://localhost:9001
 tags:
   - name: meal-preps
   - name: catalog

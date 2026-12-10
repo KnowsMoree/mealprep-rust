@@ -43,7 +43,7 @@ These are the inputs/conditions the spec implies but no happy-path test proves. 
 
 **Interfaces:**
 - Consumes: nothing.
-- Produces: `common_config::AppConfig` with public fields `database_url: String`, `redis_url: String`, `http_host: String` (default `0.0.0.0`), `http_port: u16` (default `3000`), `log_filter: String` (default `info`), `log_json: bool` (default `false`), `database_max_connections: u32` (default `10`), `generation_max_concurrency: usize` (default `4`), `cache_ttl_secs: u64` (default `300`), `request_timeout_ms: u64` (default `5000`), `shutdown_timeout_secs: u64` (default `10`); `AppConfig::parse<I, K, V>(entries: I) -> Result<Self, ConfigError>` where `I: IntoIterator<Item = (K, V)>, K: AsRef<str>, V: AsRef<str>`; `AppConfig::from_env() -> Result<Self, ConfigError>`; `ConfigError` implements `thiserror::Error` and `Display`. `DATABASE_URL` and `REDIS_URL` are required; malformed numbers error.
+- Produces: `common_config::AppConfig` with public fields `database_url: String`, `redis_url: String`, `http_host: String` (default `0.0.0.0`), `http_port: u16` (default `9001`), `log_filter: String` (default `info`), `log_json: bool` (default `false`), `database_max_connections: u32` (default `10`), `generation_max_concurrency: usize` (default `4`), `cache_ttl_secs: u64` (default `300`), `request_timeout_ms: u64` (default `5000`), `shutdown_timeout_secs: u64` (default `10`); `AppConfig::parse<I, K, V>(entries: I) -> Result<Self, ConfigError>` where `I: IntoIterator<Item = (K, V)>, K: AsRef<str>, V: AsRef<str>`; `AppConfig::from_env() -> Result<Self, ConfigError>`; `ConfigError` implements `thiserror::Error` and `Display`. `DATABASE_URL` and `REDIS_URL` are required; malformed numbers error.
 
 - [ ] **Step 1: Write the failing test** in `crates/config/src/lib.rs`:
 
@@ -54,7 +54,7 @@ fn parse_uses_defaults_and_requires_urls() {
         ("DATABASE_URL", "postgres://u:p@localhost/db"),
         ("REDIS_URL", "redis://localhost:6379"),
     ]).unwrap();
-    assert_eq!(cfg.http_port, 3000);
+    assert_eq!(cfg.http_port, 9001);
     assert_eq!(cfg.database_max_connections, 10);
     assert_eq!(cfg.generation_max_concurrency, 4);
     assert_eq!(cfg.cache_ttl_secs, 300);
@@ -357,7 +357,7 @@ async fn set_budget_after_submit_keeps_status_and_recomputes() {
 
 #[tokio::test]
 async fn suggest_budget_averages_last_five_and_rounds() {
-    // fake submitted_totals returns [1000, 2000, 3000] -> suggested 2000, based_on 3;
+    // fake submitted_totals returns [1000, 2000, 9001] -> suggested 2000, based_on 3;
     // empty -> suggested_budget_idr None, based_on 0.
 }
 ```
@@ -652,11 +652,11 @@ Expected: exit 0.
 
 Run: `cp .env.example .env && cargo run -p mealprep` in one shell, then:
 ```bash
-curl -s localhost:3000/health/live
-PREP=$(curl -s -X POST localhost:3000/api/v1/meal-preps -H 'content-type: application/json' -d '{"owner":"smoke","week_start":"2026-12-10","budget_idr":70000}')
+curl -s localhost:9001/health/live
+PREP=$(curl -s -X POST localhost:9001/api/v1/meal-preps -H 'content-type: application/json' -d '{"owner":"smoke","week_start":"2026-12-10","budget_idr":70000}')
 ID=$(echo "$PREP" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
-curl -s -X POST "localhost:3000/api/v1/meal-preps/$ID/menu/generate" | python3 -m json.tool
-curl -s "localhost:3000/api/v1/meal-preps/$ID" | python3 -m json.tool
+curl -s -X POST "localhost:9001/api/v1/meal-preps/$ID/menu/generate" | python3 -m json.tool
+curl -s "localhost:9001/api/v1/meal-preps/$ID" | python3 -m json.tool
 ```
 Expected: live returns `ok`; generate returns exactly 7 days; detail returns the prep with 7 days. Shut the service down with Ctrl-C; confirm a clean shutdown log.
 

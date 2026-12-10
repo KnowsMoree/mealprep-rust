@@ -155,7 +155,7 @@ never touch the environment). `DATABASE_URL` and `REDIS_URL` are required.
 | Key | Default | Validation |
 |---|---|---|
 | `HTTP_HOST` | `0.0.0.0` | string |
-| `HTTP_PORT` | `3000` | parses as `u16` |
+| `HTTP_PORT` | `9001` | parses as `u16` |
 | `LOG_FILTER` | `info` | tracing env-filter directive |
 | `LOG_JSON` | `false` | `true/1/yes` or `false/0/no`; anything else is an error |
 | `DATABASE_MAX_CONNECTIONS` | `10` | parses as `u32`, must be `> 0` |

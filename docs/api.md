@@ -5,7 +5,7 @@ human guide: conventions, error codes, state machine and a worked example for ev
 
 ## Base URL and conventions
 
-- Base URL: `http://localhost:3000` (configurable via `HTTP_HOST`/`HTTP_PORT`).
+- Base URL: `http://localhost:9001` (configurable via `HTTP_HOST`/`HTTP_PORT`).
 - JSON request bodies require `Content-Type: application/json`. `/health/live` returns plain text.
 - IDs are UUID v4 strings. Dates are `YYYY-MM-DD`; datetimes are UTC naive strings such as
   `2026-12-10T06:48:09.744216`.
@@ -63,7 +63,7 @@ Snapshots available ingredients and their current prices, so later price changes
 alter the estimate.
 
 ```bash
-curl -X POST localhost:3000/api/v1/meal-preps \
+curl -X POST localhost:9001/api/v1/meal-preps \
   -H 'content-type: application/json' \
   -d '{"owner":"smoke","week_start":"2026-12-10","budget_idr":70000,"region":"id"}'
 ```
@@ -94,7 +94,7 @@ Query: `owner`, `from`, `to`, `status` (`draft|menu_generated|submitted`), `limi
 default 50), `offset` (>= 0, default 0). Filtered by week, never cached.
 
 ```bash
-curl 'localhost:3000/api/v1/meal-preps?owner=smoke&from=2026-12-01&limit=10'
+curl 'localhost:9001/api/v1/meal-preps?owner=smoke&from=2026-12-01&limit=10'
 ```
 
 Response `200`: array of `MealPrep`. `400 INVALID_STATUS`/`INVALID_PAGINATION` on bad input.
@@ -105,7 +105,7 @@ Response `200`: array of `MealPrep`. `400 INVALID_STATUS`/`INVALID_PAGINATION` o
 submitted preps, rounded to 1,000.
 
 ```bash
-curl 'localhost:3000/api/v1/meal-preps/budget-suggestion?owner=smoke'
+curl 'localhost:9001/api/v1/meal-preps/budget-suggestion?owner=smoke'
 ```
 
 Response `200`: `{ "suggested_budget_idr": 26000, "based_on": 2 }`; with no history:
@@ -118,7 +118,7 @@ Uses the frozen snapshot and budget; scores candidates deterministically (cheape
 `budget/7`, name tie-break, no repeats unless there are fewer feasible recipes than days).
 
 ```bash
-curl -X POST localhost:3000/api/v1/meal-preps/$ID/menu/generate
+curl -X POST localhost:9001/api/v1/meal-preps/$ID/menu/generate
 ```
 
 Response `200`: array of seven `MealPrepDay` objects:
@@ -143,7 +143,7 @@ Response `200`: array of `MealPrepDay`. `404 PREP_NOT_FOUND`.
 ### `POST /api/v1/meal-preps/{id}/days/{date}/choose` — choose a recipe
 
 ```bash
-curl -X POST "localhost:3000/api/v1/meal-preps/$ID/days/2026-12-10/choose" \
+curl -X POST "localhost:9001/api/v1/meal-preps/$ID/days/2026-12-10/choose" \
   -H 'content-type: application/json' -d '{"recipe_id":"…"}'
 ```
 
@@ -157,7 +157,7 @@ initiation; `409 ALREADY_SUBMITTED`.
 Requires all seven days chosen. Sets `status: submitted`, `submitted_at` and the total.
 
 ```bash
-curl -X POST localhost:3000/api/v1/meal-preps/$ID/submit
+curl -X POST localhost:9001/api/v1/meal-preps/$ID/submit
 ```
 
 Response `200`: updated `MealPrep`. `409 INCOMPLETE_MENU` or `ALREADY_SUBMITTED`; `404 PREP_NOT_FOUND`.
@@ -168,7 +168,7 @@ Allowed before **or after** submission. Recomputes each day's `over_budget` and 
 from the existing choices; never re-runs generation; status is unchanged.
 
 ```bash
-curl -X PUT localhost:3000/api/v1/meal-preps/$ID/budget \
+curl -X PUT localhost:9001/api/v1/meal-preps/$ID/budget \
   -H 'content-type: application/json' -d '{"budget_idr":7000}'
 ```
 
@@ -177,7 +177,7 @@ Response `200`: updated `MealPrep`. `400 INVALID_BUDGET`; `404 PREP_NOT_FOUND`.
 ### `GET /api/v1/meal-preps/{id}` — cached detail
 
 ```bash
-curl localhost:3000/api/v1/meal-preps/$ID
+curl localhost:9001/api/v1/meal-preps/$ID
 ```
 
 Response `200`:
@@ -208,7 +208,7 @@ Seeded by migration `005_seed_ingredients.sql`.
 ### `POST /api/v1/ingredients` — insert an ingredient
 
 ```bash
-curl -X POST localhost:3000/api/v1/ingredients \
+curl -X POST localhost:9001/api/v1/ingredients \
   -H 'content-type: application/json' \
   -d '{"name":"bayam","category":"vegetable","unit":"gram","available":true,"region":"id"}'
 ```
@@ -219,7 +219,7 @@ Response `201`: the created `Ingredient` (server-generated UUID). `available` de
 ### `POST /api/v1/ingredients/{id}/prices` — append a price
 
 ```bash
-curl -X POST localhost:3000/api/v1/ingredients/$INGREDIENT_ID/prices \
+curl -X POST localhost:9001/api/v1/ingredients/$INGREDIENT_ID/prices \
   -H 'content-type: application/json' \
   -d '{"price_per_unit_idr":25,"effective_from":"2026-12-09T00:00:00"}'
 ```
@@ -258,13 +258,13 @@ not checked because the service runs correctly without it.
 ## Full flow (curl)
 
 ```bash
-curl -s localhost:3000/health/live
-PREP=$(curl -s -X POST localhost:3000/api/v1/meal-preps \
+curl -s localhost:9001/health/live
+PREP=$(curl -s -X POST localhost:9001/api/v1/meal-preps \
   -H 'content-type: application/json' \
   -d '{"owner":"smoke","week_start":"2026-12-10","budget_idr":70000}')
 ID=$(echo "$PREP" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
-curl -s -X POST "localhost:3000/api/v1/meal-preps/$ID/menu/generate" | python3 -m json.tool
-curl -s "localhost:3000/api/v1/meal-preps/$ID" | python3 -m json.tool
+curl -s -X POST "localhost:9001/api/v1/meal-preps/$ID/menu/generate" | python3 -m json.tool
+curl -s "localhost:9001/api/v1/meal-preps/$ID" | python3 -m json.tool
 ```
 
 To submit, choose each of the seven day dates (from the generate response) via

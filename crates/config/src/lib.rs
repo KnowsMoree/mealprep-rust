@@ -82,7 +82,7 @@ impl AppConfig {
                 .get("HTTP_HOST")
                 .cloned()
                 .unwrap_or_else(|| "0.0.0.0".to_owned()),
-            http_port: u16::try_from(number("HTTP_PORT", "3000")?).map_err(|_| {
+            http_port: u16::try_from(number("HTTP_PORT", "9001")?).map_err(|_| {
                 ConfigError::Invalid {
                     key: "HTTP_PORT",
                     value: map.get("HTTP_PORT").cloned().unwrap_or_default(),
@@ -144,7 +144,7 @@ mod tests {
             ("REDIS_URL", "redis://localhost:6379"),
         ])
         .unwrap();
-        assert_eq!(cfg.http_port, 3000);
+        assert_eq!(cfg.http_port, 9001);
         assert_eq!(cfg.database_max_connections, 10);
         assert_eq!(cfg.generation_max_concurrency, 4);
         assert_eq!(cfg.cache_ttl_secs, 300);

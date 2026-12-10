@@ -120,7 +120,7 @@ cargo check -p mealprep --bins         # service + admin binaries
 ## 5. Run
 
 ```bash
-# HTTP service (applies migrations, then listens on HTTP_PORT, default 3000)
+# HTTP service (applies migrations, then listens on HTTP_PORT, default 9001)
 cargo run -p mealprep
 
 # Catalog admin CLI
@@ -136,8 +136,8 @@ cargo run -p rust-fundamentals -- ownership
 Quick check of a running service:
 
 ```bash
-curl -s localhost:3000/health/live
-curl -s localhost:3000/health/ready
+curl -s localhost:9001/health/live
+curl -s localhost:9001/health/ready
 ```
 
 Stop it with Ctrl-C (SIGINT) or SIGTERM: both drain in-flight requests, bounded by
