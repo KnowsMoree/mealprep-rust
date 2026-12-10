@@ -1,12 +1,18 @@
 //! Ports: the traits the service depends on, implemented by SQLx, Redis and
 //! in-memory fakes. The service is generic over them, so tests need no
 //! infrastructure.
+//!
+//! Methods return `impl Future + Send` instead of `async fn` so the HTTP
+//! handlers built on top of the service stay `Send` (Axum requires it). The
+//! implementations still use `async` blocks.
+
+use std::future::Future;
 
 use uuid::Uuid;
 
 use crate::{
-    Ingredient, IngredientPrice, IngredientSnapshot, MealPrep, MealPrepDay, MealPrepFilter,
-    Recipe, RecipeIngredient, Idr,
+    Idr, Ingredient, IngredientPrice, IngredientSnapshot, MealPrep, MealPrepDay, MealPrepFilter,
+    Recipe, RecipeIngredient,
 };
 
 /// A storage failure. The repository layer maps driver errors into this.
@@ -26,51 +32,94 @@ pub enum CacheError {
 }
 
 pub trait MealPrepRepository {
-    async fn insert(&self, prep: &MealPrep) -> Result<(), RepositoryError>;
-    async fn find(&self, id: Uuid) -> Result<Option<MealPrep>, RepositoryError>;
-    async fn insert_snapshot(
+    fn insert(
+        &self,
+        prep: &MealPrep,
+    ) -> impl Future<Output = Result<(), RepositoryError>> + Send;
+    fn find(
+        &self,
+        id: Uuid,
+    ) -> impl Future<Output = Result<Option<MealPrep>, RepositoryError>> + Send;
+    fn insert_snapshot(
         &self,
         prep_id: Uuid,
         items: &[IngredientSnapshot],
-    ) -> Result<(), RepositoryError>;
-    async fn insert_days(&self, prep_id: Uuid, days: &[MealPrepDay]) -> Result<(), RepositoryError>;
-    async fn find_days(&self, prep_id: Uuid) -> Result<Vec<MealPrepDay>, RepositoryError>;
-    async fn find_snapshot(
+    ) -> impl Future<Output = Result<(), RepositoryError>> + Send;
+    fn insert_days(
         &self,
         prep_id: Uuid,
-    ) -> Result<Vec<IngredientSnapshot>, RepositoryError>;
-    async fn update_day(&self, day: &MealPrepDay) -> Result<(), RepositoryError>;
-    async fn update(&self, prep: &MealPrep) -> Result<(), RepositoryError>;
-    async fn list(&self, filter: &MealPrepFilter) -> Result<Vec<MealPrep>, RepositoryError>;
-    async fn submitted_totals(&self, owner: &str, limit: i64) -> Result<Vec<Idr>, RepositoryError>;
+        days: &[MealPrepDay],
+    ) -> impl Future<Output = Result<(), RepositoryError>> + Send;
+    fn find_days(
+        &self,
+        prep_id: Uuid,
+    ) -> impl Future<Output = Result<Vec<MealPrepDay>, RepositoryError>> + Send;
+    fn find_snapshot(
+        &self,
+        prep_id: Uuid,
+    ) -> impl Future<Output = Result<Vec<IngredientSnapshot>, RepositoryError>> + Send;
+    fn update_day(
+        &self,
+        day: &MealPrepDay,
+    ) -> impl Future<Output = Result<(), RepositoryError>> + Send;
+    fn update(
+        &self,
+        prep: &MealPrep,
+    ) -> impl Future<Output = Result<(), RepositoryError>> + Send;
+    fn list(
+        &self,
+        filter: &MealPrepFilter,
+    ) -> impl Future<Output = Result<Vec<MealPrep>, RepositoryError>> + Send;
+    fn submitted_totals(
+        &self,
+        owner: &str,
+        limit: i64,
+    ) -> impl Future<Output = Result<Vec<Idr>, RepositoryError>> + Send;
 }
 
 pub trait IngredientRepository {
-    async fn available_snapshot(
+    fn available_snapshot(
         &self,
         region: &str,
-    ) -> Result<Vec<IngredientSnapshot>, RepositoryError>;
-    async fn insert_ingredient(&self, ingredient: &Ingredient) -> Result<(), RepositoryError>;
-    async fn insert_price(&self, price: &IngredientPrice) -> Result<(), RepositoryError>;
-    async fn list_ingredients(&self) -> Result<Vec<Ingredient>, RepositoryError>;
+    ) -> impl Future<Output = Result<Vec<IngredientSnapshot>, RepositoryError>> + Send;
+    fn insert_ingredient(
+        &self,
+        ingredient: &Ingredient,
+    ) -> impl Future<Output = Result<(), RepositoryError>> + Send;
+    fn insert_price(
+        &self,
+        price: &IngredientPrice,
+    ) -> impl Future<Output = Result<(), RepositoryError>> + Send;
+    fn list_ingredients(
+        &self,
+    ) -> impl Future<Output = Result<Vec<Ingredient>, RepositoryError>> + Send;
 }
 
 pub trait RecipeRepository {
-    async fn list_recipes(&self) -> Result<Vec<Recipe>, RepositoryError>;
-    async fn ingredients_for(
+    fn list_recipes(&self) -> impl Future<Output = Result<Vec<Recipe>, RepositoryError>> + Send;
+    fn ingredients_for(
         &self,
         recipe_id: Uuid,
-    ) -> Result<Vec<RecipeIngredient>, RepositoryError>;
+    ) -> impl Future<Output = Result<Vec<RecipeIngredient>, RepositoryError>> + Send;
 }
 
 pub trait Cache {
-    async fn get(&self, key: &str) -> Result<Option<String>, CacheError>;
-    async fn set(&self, key: &str, value: &str, ttl_secs: u64) -> Result<(), CacheError>;
-    async fn delete(&self, key: &str) -> Result<(), CacheError>;
+    fn get(&self, key: &str) -> impl Future<Output = Result<Option<String>, CacheError>> + Send;
+    fn set(
+        &self,
+        key: &str,
+        value: &str,
+        ttl_secs: u64,
+    ) -> impl Future<Output = Result<(), CacheError>> + Send;
+    fn delete(&self, key: &str) -> impl Future<Output = Result<(), CacheError>> + Send;
 }
 
 /// A short-lived lease (`SET NX EX`) that coalesces duplicate in-flight work.
 pub trait IdempotencyStore {
-    async fn acquire(&self, key: &str, ttl_secs: u64) -> Result<bool, CacheError>;
-    async fn release(&self, key: &str) -> Result<(), CacheError>;
+    fn acquire(
+        &self,
+        key: &str,
+        ttl_secs: u64,
+    ) -> impl Future<Output = Result<bool, CacheError>> + Send;
+    fn release(&self, key: &str) -> impl Future<Output = Result<(), CacheError>> + Send;
 }

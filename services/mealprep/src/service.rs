@@ -8,9 +8,9 @@ use chrono::{Duration, NaiveDate, Utc};
 use common_config::AppConfig;
 use common_errors::{AppError, Result};
 use mealprep_domain::{
-    BudgetSuggestion, Cache, DayStatus, IdempotencyStore, Idr, IngredientRepository,
-    MealPrep, MealPrepDay, MealPrepDetail, MealPrepFilter, MealPrepRepository, MealPrepStatus,
-    RecipeRepository, RepositoryError,
+    BudgetSuggestion, Cache, DayStatus, IdempotencyStore, Idr, Ingredient, IngredientPrice,
+    IngredientRepository, MealPrep, MealPrepDay, MealPrepDetail, MealPrepFilter,
+    MealPrepRepository, MealPrepStatus, Recipe, RecipeRepository, RepositoryError,
 };
 use uuid::Uuid;
 
@@ -228,6 +228,28 @@ where
 
     pub async fn list(&self, filter: MealPrepFilter) -> Result<Vec<MealPrep>> {
         self.repo.list(&filter).await.map_err(repo_error)
+    }
+
+    // Catalog passthroughs the HTTP layer needs; they keep handlers talking to
+    // one service instead of reaching into repositories.
+
+    pub async fn ingredients(&self) -> Result<Vec<Ingredient>> {
+        self.repo.list_ingredients().await.map_err(repo_error)
+    }
+
+    pub async fn add_ingredient(&self, ingredient: Ingredient) -> Result<()> {
+        self.repo
+            .insert_ingredient(&ingredient)
+            .await
+            .map_err(repo_error)
+    }
+
+    pub async fn add_price(&self, price: IngredientPrice) -> Result<()> {
+        self.repo.insert_price(&price).await.map_err(repo_error)
+    }
+
+    pub async fn recipes(&self) -> Result<Vec<Recipe>> {
+        self.repo.list_recipes().await.map_err(repo_error)
     }
 
     /// Average of the owner's last five submitted totals, rounded to 1,000.

@@ -1,10 +1,6 @@
 //! Shared kernel: meal-prep entities, value objects and the ports the service
 //! depends on. Future services reuse this crate instead of copying types.
 
-// Native async traits are the deliberate choice here (no async_trait crate);
-// the service is generic over the ports, never dyn-dispatched.
-#![allow(async_fn_in_trait)]
-
 mod entities;
 mod ids;
 mod ports;
