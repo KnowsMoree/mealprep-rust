@@ -1,0 +1,15 @@
+[package]
+name = "rust-fundamentals"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "rust_fundamentals"
+
+[[bin]]
+name = "rust-fundamentals"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+tokio.workspace = true
