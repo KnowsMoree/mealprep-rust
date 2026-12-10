@@ -9,6 +9,7 @@
 | [`api.md`](api.md) | Human-readable HTTP API guide: conventions, error codes, state machine, curl examples for every route |
 | [`openapi.yaml`](openapi.yaml) | The machine-readable OpenAPI 3.1 contract (13 paths, 19 schemas) |
 | [`rust-concepts.md`](rust-concepts.md) | Every Rust rule/feature used in the project, mapped to exact file paths and symbols |
+| [`commands.md`](commands.md) | Prerequisites, migrations, build/run/test/lint commands and troubleshooting |
 | [`code-walkthrough.md`](code-walkthrough.md) | Roadmap-topic tour of the code and the recommended reading order |
 | [`../labs/rust-fundamentals/README.md`](../labs/rust-fundamentals/README.md) | Video topic → lesson → service counterpart |
 
