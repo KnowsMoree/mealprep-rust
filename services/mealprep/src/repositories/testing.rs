@@ -89,6 +89,19 @@ impl MealPrepRepository for InMemoryRepositories {
         Ok(days)
     }
 
+    async fn find_snapshot(
+        &self,
+        prep_id: Uuid,
+    ) -> Result<Vec<IngredientSnapshot>, RepositoryError> {
+        Ok(self
+            .snapshots
+            .lock()
+            .unwrap()
+            .get(&prep_id)
+            .cloned()
+            .unwrap_or_default())
+    }
+
     async fn update_day(&self, day: &MealPrepDay) -> Result<(), RepositoryError> {
         let mut stored = self.days.lock().unwrap();
         if let Some(days) = stored.get_mut(&day.meal_prep_id)

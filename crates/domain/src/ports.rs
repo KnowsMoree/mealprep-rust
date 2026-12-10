@@ -35,6 +35,10 @@ pub trait MealPrepRepository {
     ) -> Result<(), RepositoryError>;
     async fn insert_days(&self, prep_id: Uuid, days: &[MealPrepDay]) -> Result<(), RepositoryError>;
     async fn find_days(&self, prep_id: Uuid) -> Result<Vec<MealPrepDay>, RepositoryError>;
+    async fn find_snapshot(
+        &self,
+        prep_id: Uuid,
+    ) -> Result<Vec<IngredientSnapshot>, RepositoryError>;
     async fn update_day(&self, day: &MealPrepDay) -> Result<(), RepositoryError>;
     async fn update(&self, prep: &MealPrep) -> Result<(), RepositoryError>;
     async fn list(&self, filter: &MealPrepFilter) -> Result<Vec<MealPrep>, RepositoryError>;

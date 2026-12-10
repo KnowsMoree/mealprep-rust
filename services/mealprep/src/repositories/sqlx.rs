@@ -247,6 +247,22 @@ impl MealPrepRepository for SqlxRepositories {
         rows.into_iter().map(MealPrepDay::try_from).collect()
     }
 
+    async fn find_snapshot(
+        &self,
+        prep_id: Uuid,
+    ) -> Result<Vec<IngredientSnapshot>, RepositoryError> {
+        let rows = sqlx::query_as::<_, SnapshotRow>(
+            "SELECT ingredient_id, name_snapshot AS name, unit_snapshot AS unit, \
+             price_snapshot_idr AS price_per_unit_idr \
+             FROM meal_prep_ingredients WHERE meal_prep_id = $1 ORDER BY name_snapshot",
+        )
+        .bind(prep_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_err)?;
+        rows.into_iter().map(IngredientSnapshot::try_from).collect()
+    }
+
     async fn update_day(&self, day: &MealPrepDay) -> Result<(), RepositoryError> {
         sqlx::query(
             "UPDATE meal_prep_days SET recipe_id = $2, status = $3, estimated_cost_idr = $4, \

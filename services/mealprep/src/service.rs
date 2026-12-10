@@ -1,0 +1,486 @@
+//! The meal-prep use cases, generic over the repository and cache ports so
+//! tests inject in-memory fakes and production injects SQLx + Redis.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use chrono::{Duration, NaiveDate, Utc};
+use common_config::AppConfig;
+use common_errors::{AppError, Result};
+use mealprep_domain::{
+    BudgetSuggestion, Cache, DayStatus, IdempotencyStore, Idr, IngredientRepository,
+    MealPrep, MealPrepDay, MealPrepDetail, MealPrepFilter, MealPrepRepository, MealPrepStatus,
+    RecipeRepository, RepositoryError,
+};
+use uuid::Uuid;
+
+use crate::generation::{GenerationError, estimate_cost, propose_menu};
+
+/// Everything needed to start a meal prep.
+pub struct InitiateInput {
+    pub owner: String,
+    pub week_start: NaiveDate,
+    pub budget: Option<Idr>,
+    pub region: String,
+}
+
+pub struct MealPrepService<R, C> {
+    repo: Arc<R>,
+    // Wired in the cache and concurrency tasks.
+    #[allow(dead_code)]
+    cache: Arc<C>,
+    #[allow(dead_code)]
+    config: Arc<AppConfig>,
+}
+
+impl<R, C> MealPrepService<R, C>
+where
+    R: MealPrepRepository + IngredientRepository + RecipeRepository,
+    C: Cache + IdempotencyStore,
+{
+    pub fn new(repo: Arc<R>, cache: Arc<C>, config: Arc<AppConfig>) -> Self {
+        Self { repo, cache, config }
+    }
+
+    /// Start a draft prep and freeze the available ingredients and prices.
+    pub async fn initiate(&self, input: InitiateInput) -> Result<MealPrep> {
+        let snapshot = self
+            .repo
+            .available_snapshot(&input.region)
+            .await
+            .map_err(repo_error)?;
+        let prep = MealPrep {
+            id: Uuid::new_v4(),
+            owner: input.owner,
+            week_start: input.week_start,
+            budget: input.budget,
+            status: MealPrepStatus::Draft,
+            estimated_total: Idr::ZERO,
+            created_at: Utc::now().naive_utc(),
+            submitted_at: None,
+        };
+        self.repo.insert(&prep).await.map_err(repo_error)?;
+        self.repo
+            .insert_snapshot(prep.id, &snapshot)
+            .await
+            .map_err(repo_error)?;
+        Ok(prep)
+    }
+
+    /// Propose seven days. Idempotent: an existing full menu is returned as-is.
+    pub async fn generate(&self, prep_id: Uuid) -> Result<Vec<MealPrepDay>> {
+        let prep = self.load_prep(prep_id).await?;
+        if prep.status == MealPrepStatus::Submitted {
+            return Err(AppError::conflict(
+                "ALREADY_SUBMITTED",
+                "meal prep is already submitted",
+            ));
+        }
+        let existing = self.repo.find_days(prep_id).await.map_err(repo_error)?;
+        if existing.len() == 7 {
+            return Ok(existing);
+        }
+
+        let snapshot = self
+            .repo
+            .find_snapshot(prep_id)
+            .await
+            .map_err(repo_error)?;
+        let recipes = self.repo.list_recipes().await.map_err(repo_error)?;
+        let mut requirements = HashMap::new();
+        for recipe in &recipes {
+            let required = self
+                .repo
+                .ingredients_for(recipe.id)
+                .await
+                .map_err(repo_error)?;
+            requirements.insert(recipe.id, required);
+        }
+
+        let dates: Vec<NaiveDate> = (0..7)
+            .map(|i| prep.week_start + Duration::days(i))
+            .collect();
+        let mut menu = propose_menu(&recipes, &requirements, &snapshot, &dates, prep.budget)
+            .map_err(|e| match e {
+                GenerationError::NoFeasibleRecipe => {
+                    AppError::conflict("NO_FEASIBLE_RECIPE", e.to_string())
+                }
+            })?;
+        for day in &mut menu {
+            day.meal_prep_id = prep_id;
+        }
+        self.repo
+            .insert_days(prep_id, &menu)
+            .await
+            .map_err(repo_error)?;
+
+        let days = self.repo.find_days(prep_id).await.map_err(repo_error)?;
+        let mut updated = prep;
+        updated.status = MealPrepStatus::MenuGenerated;
+        updated.estimated_total = sum_days(&days);
+        self.repo.update(&updated).await.map_err(repo_error)?;
+        Ok(days)
+    }
+
+    /// Choose a recipe for one day and roll it into the prep estimate.
+    pub async fn choose(
+        &self,
+        prep_id: Uuid,
+        date: NaiveDate,
+        recipe_id: Uuid,
+    ) -> Result<MealPrepDay> {
+        let prep = self.load_prep(prep_id).await?;
+        if prep.status == MealPrepStatus::Submitted {
+            return Err(AppError::conflict(
+                "ALREADY_SUBMITTED",
+                "meal prep is already submitted",
+            ));
+        }
+        let mut days = self.repo.find_days(prep_id).await.map_err(repo_error)?;
+        let day = days
+            .iter_mut()
+            .find(|d| d.day_date == date)
+            .ok_or_else(|| AppError::not_found("DAY_NOT_FOUND", format!("no day {date}")))?;
+
+        let required = self
+            .repo
+            .ingredients_for(recipe_id)
+            .await
+            .map_err(|_| AppError::not_found("RECIPE_NOT_FOUND", format!("no recipe {recipe_id}")))?;
+        let snapshot = self
+            .repo
+            .find_snapshot(prep_id)
+            .await
+            .map_err(repo_error)?;
+        let cost = estimate_cost(&required, &snapshot)
+            .ok_or_else(|| {
+                AppError::bad_request(
+                    "RECIPE_UNAVAILABLE",
+                    "recipe needs an ingredient that was not available at initiation",
+                )
+            })?
+            .round_to_thousand();
+
+        day.recipe_id = Some(recipe_id);
+        day.status = DayStatus::Chosen;
+        day.estimated_cost = cost;
+        day.over_budget = is_over_budget(prep.budget, cost);
+        self.repo.update_day(day).await.map_err(repo_error)?;
+        let chosen = day.clone();
+
+        let mut updated = prep;
+        updated.estimated_total = sum_days(&days);
+        self.repo.update(&updated).await.map_err(repo_error)?;
+        Ok(chosen)
+    }
+
+    /// Require all seven days chosen, then lock the prep.
+    pub async fn submit(&self, prep_id: Uuid) -> Result<MealPrep> {
+        let mut prep = self.load_prep(prep_id).await?;
+        if prep.status == MealPrepStatus::Submitted {
+            return Err(AppError::conflict(
+                "ALREADY_SUBMITTED",
+                "meal prep is already submitted",
+            ));
+        }
+        let days = self.repo.find_days(prep_id).await.map_err(repo_error)?;
+        if days.len() != 7 || days.iter().any(|d| d.status != DayStatus::Chosen) {
+            return Err(AppError::conflict(
+                "INCOMPLETE_MENU",
+                "all seven days must be chosen before submit",
+            ));
+        }
+        prep.status = MealPrepStatus::Submitted;
+        prep.submitted_at = Some(Utc::now().naive_utc());
+        prep.estimated_total = sum_days(&days);
+        self.repo.update(&prep).await.map_err(repo_error)?;
+        Ok(prep)
+    }
+
+    /// Set the budget before or after submission; status never changes here.
+    pub async fn set_budget(&self, prep_id: Uuid, budget: Idr) -> Result<MealPrep> {
+        let mut prep = self.load_prep(prep_id).await?;
+        prep.budget = Some(budget);
+        let mut days = self.repo.find_days(prep_id).await.map_err(repo_error)?;
+        for day in &mut days {
+            day.over_budget = is_over_budget(Some(budget), day.estimated_cost);
+            self.repo.update_day(day).await.map_err(repo_error)?;
+        }
+        prep.estimated_total = sum_days(&days);
+        self.repo.update(&prep).await.map_err(repo_error)?;
+        Ok(prep)
+    }
+
+    pub async fn detail(&self, prep_id: Uuid) -> Result<MealPrepDetail> {
+        let prep = self.load_prep(prep_id).await?;
+        let days = self.repo.find_days(prep_id).await.map_err(repo_error)?;
+        let snapshot = self
+            .repo
+            .find_snapshot(prep_id)
+            .await
+            .map_err(repo_error)?;
+        Ok(MealPrepDetail {
+            prep,
+            days,
+            snapshot,
+        })
+    }
+
+    pub async fn list(&self, filter: MealPrepFilter) -> Result<Vec<MealPrep>> {
+        self.repo.list(&filter).await.map_err(repo_error)
+    }
+
+    /// Average of the owner's last five submitted totals, rounded to 1,000.
+    pub async fn suggest_budget(&self, owner: &str) -> Result<BudgetSuggestion> {
+        let totals = self
+            .repo
+            .submitted_totals(owner, 5)
+            .await
+            .map_err(repo_error)?;
+        if totals.is_empty() {
+            return Ok(BudgetSuggestion {
+                suggested_budget_idr: None,
+                based_on: 0,
+            });
+        }
+        let based_on = totals.len();
+        let sum: i64 = totals.iter().map(|t| t.as_i64()).sum();
+        let average = Idr::try_from(sum / based_on as i64)
+            .map_err(|e| AppError::internal(e.to_string()))?;
+        Ok(BudgetSuggestion {
+            suggested_budget_idr: Some(average.round_to_thousand()),
+            based_on,
+        })
+    }
+
+    async fn load_prep(&self, id: Uuid) -> Result<MealPrep> {
+        self.repo
+            .find(id)
+            .await
+            .map_err(repo_error)?
+            .ok_or_else(|| AppError::not_found("PREP_NOT_FOUND", format!("meal prep {id} not found")))
+    }
+}
+
+fn repo_error(error: RepositoryError) -> AppError {
+    AppError::internal(error.to_string())
+}
+
+fn is_over_budget(budget: Option<Idr>, cost: Idr) -> bool {
+    budget.is_some_and(|b| cost.as_i64() > b.as_i64() / 7)
+}
+
+fn sum_days(days: &[MealPrepDay]) -> Idr {
+    Idr::try_from(days.iter().map(|d| d.estimated_cost.as_i64()).sum::<i64>())
+        .unwrap_or(Idr::ZERO)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::StatusCode;
+    use chrono::NaiveDate;
+    use mealprep_domain::{
+        Ingredient, IngredientCategory, IngredientPrice, Recipe, RecipeIngredient, Unit,
+    };
+
+    use crate::repositories::testing::{InMemoryCache, InMemoryRepositories};
+
+    fn date(y: i32, m: u32, d: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(y, m, d).unwrap()
+    }
+
+    fn week_start() -> NaiveDate {
+        date(2026, 12, 10)
+    }
+
+    fn test_config() -> Arc<AppConfig> {
+        Arc::new(
+            AppConfig::parse([
+                ("DATABASE_URL", "postgres://localhost/db"),
+                ("REDIS_URL", "redis://localhost"),
+            ])
+            .unwrap(),
+        )
+    }
+
+    fn build() -> (
+        MealPrepService<InMemoryRepositories, InMemoryCache>,
+        Arc<InMemoryRepositories>,
+        Arc<InMemoryCache>,
+    ) {
+        let repo = Arc::new(InMemoryRepositories::default());
+        let cache = Arc::new(InMemoryCache::default());
+        let service = MealPrepService::new(repo.clone(), cache.clone(), test_config());
+        (service, repo, cache)
+    }
+
+    fn sample_prep(status: MealPrepStatus, budget: Option<i64>) -> MealPrep {
+        MealPrep {
+            id: Uuid::new_v4(),
+            owner: "owner".into(),
+            week_start: week_start(),
+            budget: budget.map(|b| Idr::try_from(b).unwrap()),
+            status,
+            estimated_total: Idr::ZERO,
+            created_at: Utc::now().naive_utc(),
+            submitted_at: None,
+        }
+    }
+
+    fn sample_day(
+        prep_id: Uuid,
+        date: NaiveDate,
+        status: DayStatus,
+        cost: i64,
+    ) -> MealPrepDay {
+        MealPrepDay {
+            id: Uuid::new_v4(),
+            meal_prep_id: prep_id,
+            day_date: date,
+            recipe_id: Some(Uuid::new_v4()),
+            status,
+            estimated_cost: Idr::try_from(cost).unwrap(),
+            over_budget: false,
+        }
+    }
+
+    async fn seed_ingredient(repo: &InMemoryRepositories, id: Uuid, price: i64) {
+        repo.insert_ingredient(&Ingredient {
+            id,
+            name: format!("ingredient-{id}"),
+            category: IngredientCategory::Vegetable,
+            unit: Unit::Gram,
+            available: true,
+            region: "id".into(),
+        })
+        .await
+        .unwrap();
+        repo.insert_price(&IngredientPrice {
+            id: Uuid::new_v4(),
+            ingredient_id: id,
+            price: Idr::try_from(price).unwrap(),
+            effective_from: Utc::now().naive_utc(),
+        })
+        .await
+        .unwrap();
+    }
+
+    async fn seed_recipe(
+        repo: &InMemoryRepositories,
+        recipe_id: Uuid,
+        name: &str,
+        ingredient_id: Uuid,
+        quantity: i32,
+    ) {
+        repo.recipes.lock().unwrap().push(Recipe {
+            id: recipe_id,
+            name: name.into(),
+            description: String::new(),
+            tags: vec![],
+        });
+        repo.recipe_ingredients.lock().unwrap().insert(
+            recipe_id,
+            vec![RecipeIngredient {
+                recipe_id,
+                ingredient_id,
+                quantity,
+            }],
+        );
+    }
+
+    #[tokio::test]
+    async fn submit_rejects_incomplete_menu() {
+        let (service, repo, _cache) = build();
+        let prep = sample_prep(MealPrepStatus::MenuGenerated, None);
+        repo.preps.lock().unwrap().insert(prep.id, prep.clone());
+        let days: Vec<MealPrepDay> = (0..7)
+            .map(|i| {
+                let status = if i < 6 {
+                    DayStatus::Chosen
+                } else {
+                    DayStatus::Proposed
+                };
+                sample_day(prep.id, week_start() + Duration::days(i), status, 1_000)
+            })
+            .collect();
+        repo.days.lock().unwrap().insert(prep.id, days);
+
+        let error = service.submit(prep.id).await.unwrap_err();
+        assert_eq!(error.status, StatusCode::CONFLICT);
+        assert_eq!(error.code, "INCOMPLETE_MENU");
+    }
+
+    #[tokio::test]
+    async fn price_change_after_initiation_does_not_change_estimate() {
+        let (service, repo, _cache) = build();
+        let ingredient = Uuid::new_v4();
+        seed_ingredient(&repo, ingredient, 1_000).await;
+        let recipe = Uuid::new_v4();
+        seed_recipe(&repo, recipe, "nasi goreng", ingredient, 1).await;
+
+        let prep = service
+            .initiate(InitiateInput {
+                owner: "owner".into(),
+                week_start: week_start(),
+                budget: None,
+                region: "id".into(),
+            })
+            .await
+            .unwrap();
+
+        repo.insert_price(&IngredientPrice {
+            id: Uuid::new_v4(),
+            ingredient_id: ingredient,
+            price: Idr::try_from(5_000).unwrap(),
+            effective_from: Utc::now().naive_utc() + Duration::hours(1),
+        })
+        .await
+        .unwrap();
+
+        let days = service.generate(prep.id).await.unwrap();
+        assert_eq!(days.len(), 7);
+        assert!(days.iter().all(|d| d.estimated_cost.as_i64() == 1_000));
+    }
+
+    #[tokio::test]
+    async fn set_budget_after_submit_keeps_status_and_recomputes() {
+        let (service, repo, _cache) = build();
+        let mut prep = sample_prep(MealPrepStatus::Submitted, Some(70_000));
+        prep.estimated_total = Idr::try_from(14_000).unwrap();
+        prep.submitted_at = Some(Utc::now().naive_utc());
+        repo.preps.lock().unwrap().insert(prep.id, prep.clone());
+        let days: Vec<MealPrepDay> = (0..7)
+            .map(|i| sample_day(prep.id, week_start() + Duration::days(i), DayStatus::Chosen, 2_000))
+            .collect();
+        repo.days.lock().unwrap().insert(prep.id, days);
+
+        let updated = service
+            .set_budget(prep.id, Idr::try_from(7_000).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(updated.status, MealPrepStatus::Submitted);
+        assert_eq!(updated.estimated_total.as_i64(), 14_000);
+        let stored = repo.days.lock().unwrap().get(&prep.id).cloned().unwrap();
+        assert!(stored.iter().all(|d| d.over_budget));
+    }
+
+    #[tokio::test]
+    async fn suggest_budget_averages_last_five_and_rounds() {
+        let (service, repo, _cache) = build();
+        for (i, total) in [1_000i64, 2_000, 3_000].into_iter().enumerate() {
+            let mut prep = sample_prep(MealPrepStatus::Submitted, None);
+            prep.estimated_total = Idr::try_from(total).unwrap();
+            prep.submitted_at = Some(Utc::now().naive_utc() + Duration::minutes(i as i64));
+            repo.preps.lock().unwrap().insert(prep.id, prep);
+        }
+
+        let suggestion = service.suggest_budget("owner").await.unwrap();
+        assert_eq!(suggestion.suggested_budget_idr, Some(Idr::try_from(2_000).unwrap()));
+        assert_eq!(suggestion.based_on, 3);
+
+        let empty = service.suggest_budget("nobody").await.unwrap();
+        assert_eq!(empty.suggested_budget_idr, None);
+        assert_eq!(empty.based_on, 0);
+    }
+}
