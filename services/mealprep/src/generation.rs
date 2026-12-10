@@ -27,7 +27,7 @@ pub fn estimate_cost(
         let item = snapshot
             .iter()
             .find(|s| s.ingredient_id == requirement.ingredient_id)?;
-        total = total + item.price * requirement.quantity;
+        total = total.checked_add(item.price.checked_mul(requirement.quantity)?)?;
     }
     Some(total)
 }
@@ -124,6 +124,23 @@ mod tests {
             quantity: 2,
         }];
         assert!(estimate_cost(&req, &[]).is_none());
+    }
+
+    #[test]
+    fn estimate_cost_does_not_overflow() {
+        let id = Uuid::new_v4();
+        let req = [RecipeIngredient {
+            recipe_id: Uuid::nil(),
+            ingredient_id: id,
+            quantity: 3,
+        }];
+        let snapshot = [IngredientSnapshot {
+            ingredient_id: id,
+            name: "huge".into(),
+            unit: mealprep_domain::Unit::Gram,
+            price: Idr::try_from(i64::MAX).unwrap(),
+        }];
+        assert!(estimate_cost(&req, &snapshot).is_none());
     }
 
     #[test]

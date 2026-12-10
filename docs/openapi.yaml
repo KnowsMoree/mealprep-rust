@@ -68,12 +68,12 @@ paths:
     get:
       tags: [meal-preps]
       summary: Suggest a budget from the owner's history
-      description: |
+      description: >-
         Average of the owner's last five submitted totals, rounded to 1,000.
         With no history: 200 with `suggested_budget_idr: null, based_on: 0`.
         Registered before `/{id}` so the literal path always wins.
       parameters:
-        - $ref: '#/components/parameters/Owner'
+        - $ref: '#/components/parameters/OwnerRequired'
       responses:
         '200':
           description: Suggestion (possibly null).
@@ -81,6 +81,13 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BudgetSuggestionResponse'
+
+        '400':
+          description: '`INVALID_OWNER` when `owner` is missing or blank.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
 
   /api/v1/meal-preps/{id}:
     get:
@@ -281,6 +288,12 @@ paths:
           description: Price appended.
         '400':
           $ref: '#/components/responses/BadRequest'
+        '404':
+          description: '`INGREDIENT_NOT_FOUND` for an unknown ingredient id.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
 
   /api/v1/recipes:
     get:
@@ -363,6 +376,13 @@ components:
       required: false
       schema:
         type: string
+    OwnerRequired:
+      name: owner
+      in: query
+      required: true
+      schema:
+        type: string
+        minLength: 1
     From:
       name: from
       in: query
@@ -394,6 +414,7 @@ components:
         format: int64
         default: 50
         minimum: 1
+        maximum: 200
     Offset:
       name: offset
       in: query
@@ -408,7 +429,8 @@ components:
     BadRequest:
       description: >-
         Invalid input. Codes include `INVALID_BUDGET`, `INVALID_STATUS`,
-        `INVALID_PAGINATION` and `INVALID_PRICE`.
+        `INVALID_PAGINATION` (limit must be 1..200), `INVALID_OWNER` and
+        `INVALID_PRICE`.
       content:
         application/json:
           schema:

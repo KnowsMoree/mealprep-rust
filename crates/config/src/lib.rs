@@ -53,6 +53,28 @@ impl AppConfig {
             })
         };
 
+        let l = map.get("LOG_JSON").map(String::as_str).unwrap_or("false");
+        let log_json = match l {
+            "1" | "true" | "yes" => true,
+            "0" | "false" | "no" => false,
+            _ => {
+                return Err(ConfigError::Invalid {
+                    key: "LOG_JSON",
+                    value: l.to_owned(),
+                });
+            }
+        };
+        let positive = |key: &'static str, value: u64| -> Result<u64, ConfigError> {
+            if value == 0 {
+                Err(ConfigError::Invalid {
+                    key,
+                    value: value.to_string(),
+                })
+            } else {
+                Ok(value)
+            }
+        };
+
         Ok(Self {
             database_url: required("DATABASE_URL")?,
             redis_url: required("REDIS_URL")?,
@@ -70,28 +92,38 @@ impl AppConfig {
                 .get("LOG_FILTER")
                 .cloned()
                 .unwrap_or_else(|| "info".to_owned()),
-            log_json: map
-                .get("LOG_JSON")
-                .is_some_and(|v| matches!(v.as_str(), "1" | "true" | "yes")),
-            database_max_connections: u32::try_from(number("DATABASE_MAX_CONNECTIONS", "10")?)
-                .map_err(|_| ConfigError::Invalid {
-                    key: "DATABASE_MAX_CONNECTIONS",
-                    value: map
-                        .get("DATABASE_MAX_CONNECTIONS")
-                        .cloned()
-                        .unwrap_or_default(),
-                })?,
-            generation_max_concurrency: usize::try_from(number("GENERATION_MAX_CONCURRENCY", "4")?)
-                .map_err(|_| ConfigError::Invalid {
-                    key: "GENERATION_MAX_CONCURRENCY",
-                    value: map
-                        .get("GENERATION_MAX_CONCURRENCY")
-                        .cloned()
-                        .unwrap_or_default(),
-                })?,
-            cache_ttl_secs: number("CACHE_TTL_SECS", "300")?,
-            request_timeout_ms: number("REQUEST_TIMEOUT_MS", "5000")?,
-            shutdown_timeout_secs: number("SHUTDOWN_TIMEOUT_SECS", "10")?,
+            log_json,
+            database_max_connections: u32::try_from(positive(
+                "DATABASE_MAX_CONNECTIONS",
+                number("DATABASE_MAX_CONNECTIONS", "10")?,
+            )?)
+            .map_err(|_| ConfigError::Invalid {
+                key: "DATABASE_MAX_CONNECTIONS",
+                value: map
+                    .get("DATABASE_MAX_CONNECTIONS")
+                    .cloned()
+                    .unwrap_or_default(),
+            })?,
+            generation_max_concurrency: usize::try_from(positive(
+                "GENERATION_MAX_CONCURRENCY",
+                number("GENERATION_MAX_CONCURRENCY", "4")?,
+            )?)
+            .map_err(|_| ConfigError::Invalid {
+                key: "GENERATION_MAX_CONCURRENCY",
+                value: map
+                    .get("GENERATION_MAX_CONCURRENCY")
+                    .cloned()
+                    .unwrap_or_default(),
+            })?,
+            cache_ttl_secs: positive("CACHE_TTL_SECS", number("CACHE_TTL_SECS", "300")?)?,
+            request_timeout_ms: positive(
+                "REQUEST_TIMEOUT_MS",
+                number("REQUEST_TIMEOUT_MS", "5000")?,
+            )?,
+            shutdown_timeout_secs: positive(
+                "SHUTDOWN_TIMEOUT_SECS",
+                number("SHUTDOWN_TIMEOUT_SECS", "10")?,
+            )?,
         })
     }
 
@@ -127,5 +159,27 @@ mod tests {
             ])
             .is_err()
         );
+    }
+
+    #[test]
+    fn rejects_zero_limits_and_unknown_booleans() {
+        let base = [
+            ("DATABASE_URL", "postgres://u:p@localhost/db"),
+            ("REDIS_URL", "redis://localhost:6379"),
+        ];
+        for key in [
+            "DATABASE_MAX_CONNECTIONS",
+            "GENERATION_MAX_CONCURRENCY",
+            "CACHE_TTL_SECS",
+            "REQUEST_TIMEOUT_MS",
+            "SHUTDOWN_TIMEOUT_SECS",
+        ] {
+            assert!(
+                AppConfig::parse(base.into_iter().chain([(key, "0")])).is_err(),
+                "{key}=0 must be rejected"
+            );
+        }
+        assert!(AppConfig::parse(base.into_iter().chain([("LOG_JSON", "sometimes")])).is_err());
+        assert!(AppConfig::parse(base.into_iter().chain([("LOG_JSON", "true")])).is_ok());
     }
 }

@@ -25,6 +25,21 @@ impl Idr {
     pub fn round_to_thousand(self) -> Idr {
         Idr((self.0 + 500) / 1_000 * 1_000)
     }
+
+    /// Checked addition: `None` on overflow, never a wrapped amount.
+    pub fn checked_add(self, rhs: Idr) -> Option<Idr> {
+        self.0.checked_add(rhs.0).map(Idr)
+    }
+
+    /// Checked multiplication: `None` on overflow, never a wrapped amount.
+    pub fn checked_mul(self, rhs: i32) -> Option<Idr> {
+        let factor = u64::try_from(rhs).ok()?;
+        u64::try_from(self.0)
+            .ok()?
+            .checked_mul(factor)
+            .and_then(|v| i64::try_from(v).ok())
+            .map(Idr)
+    }
 }
 
 impl TryFrom<i64> for Idr {
@@ -45,11 +60,13 @@ impl From<Idr> for i64 {
     }
 }
 
+// Saturating operators preserve the non-negative invariant and never panic.
+// Domain calculations that must report overflow use `checked_add`/`checked_mul`.
 impl Add for Idr {
     type Output = Idr;
 
     fn add(self, rhs: Idr) -> Idr {
-        Idr(self.0 + rhs.0)
+        Idr(self.0.saturating_add(rhs.0))
     }
 }
 
@@ -57,7 +74,7 @@ impl Mul<i32> for Idr {
     type Output = Idr;
 
     fn mul(self, rhs: i32) -> Idr {
-        Idr(self.0 * i64::from(rhs))
+        Idr(self.0.saturating_mul(i64::from(rhs)))
     }
 }
 

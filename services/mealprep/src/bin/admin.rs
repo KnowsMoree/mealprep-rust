@@ -47,19 +47,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Command::SeedIngredients => {
             let starters = [
                 (
-                    "00000000-0000-0000-0000-000000000101",
+                    "00000000-0000-0000-0000-000000000001",
                     "bayam",
                     IngredientCategory::Vegetable,
                     Unit::Gram,
                 ),
                 (
-                    "00000000-0000-0000-0000-000000000102",
+                    "00000000-0000-0000-0000-000000000007",
                     "ayam",
                     IngredientCategory::Protein,
                     Unit::Gram,
                 ),
                 (
-                    "00000000-0000-0000-0000-000000000103",
+                    "00000000-0000-0000-0000-000000000008",
                     "telur",
                     IngredientCategory::Protein,
                     Unit::Piece,

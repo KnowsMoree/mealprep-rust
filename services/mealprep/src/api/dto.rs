@@ -76,10 +76,10 @@ impl ListQuery {
             .transpose()?;
         let limit = self.limit.unwrap_or(50);
         let offset = self.offset.unwrap_or(0);
-        if limit < 1 || offset < 0 {
+        if !(1..=200).contains(&limit) || offset < 0 {
             return Err(AppError::bad_request(
                 "INVALID_PAGINATION",
-                "limit must be >= 1 and offset must be >= 0",
+                "limit must be between 1 and 200 and offset must be >= 0",
             ));
         }
         Ok(MealPrepFilter {
@@ -90,6 +90,19 @@ impl ListQuery {
             limit,
             offset,
         })
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SuggestionQuery {
+    pub owner: Option<String>,
+}
+
+impl SuggestionQuery {
+    pub fn into_owner(self) -> Result<String> {
+        self.owner
+            .filter(|o| !o.trim().is_empty())
+            .ok_or_else(|| AppError::bad_request("INVALID_OWNER", "owner is required"))
     }
 }
 

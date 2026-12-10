@@ -92,6 +92,11 @@ where
         }
         let existing = self.repo.find_days(prep_id).await.map_err(repo_error)?;
         if existing.len() == 7 {
+            // Heal a stale status/estimate left behind by an earlier failed write.
+            self.repo
+                .mark_menu_generated(prep_id, sum_days(&existing)?)
+                .await
+                .map_err(repo_error)?;
             return Ok(existing);
         }
 
@@ -157,7 +162,7 @@ where
 
         let days = self.repo.find_days(prep_id).await.map_err(repo_error)?;
         self.repo
-            .mark_menu_generated(prep_id, sum_days(&days))
+            .mark_menu_generated(prep_id, sum_days(&days)?)
             .await
             .map_err(repo_error)?;
         self.invalidate(prep_id).await;
@@ -214,7 +219,7 @@ where
         let chosen = day.clone();
 
         self.repo
-            .update_estimate(prep_id, sum_days(&days))
+            .update_estimate(prep_id, sum_days(&days)?)
             .await
             .map_err(repo_error)?;
         self.invalidate(prep_id).await;
@@ -238,7 +243,7 @@ where
             ));
         }
         let submitted_at = Utc::now().naive_utc();
-        let total = sum_days(&days);
+        let total = sum_days(&days)?;
         if !self
             .repo
             .mark_submitted(prep_id, total, submitted_at)
@@ -266,7 +271,7 @@ where
             day.over_budget = is_over_budget(Some(budget), day.estimated_cost);
             self.repo.update_day(day).await.map_err(repo_error)?;
         }
-        let total = sum_days(&days);
+        let total = sum_days(&days)?;
         self.repo
             .update_budget(prep_id, budget, total)
             .await
@@ -324,6 +329,13 @@ where
     }
 
     pub async fn add_price(&self, price: IngredientPrice) -> Result<()> {
+        let ingredients = self.repo.list_ingredients().await.map_err(repo_error)?;
+        if !ingredients.iter().any(|i| i.id == price.ingredient_id) {
+            return Err(AppError::not_found(
+                "INGREDIENT_NOT_FOUND",
+                format!("no ingredient {}", price.ingredient_id),
+            ));
+        }
         self.repo.insert_price(&price).await.map_err(repo_error)
     }
 
@@ -383,8 +395,12 @@ fn is_over_budget(budget: Option<Idr>, cost: Idr) -> bool {
     budget.is_some_and(|b| cost.as_i64() > b.as_i64() / 7)
 }
 
-fn sum_days(days: &[MealPrepDay]) -> Idr {
-    Idr::try_from(days.iter().map(|d| d.estimated_cost.as_i64()).sum::<i64>()).unwrap_or(Idr::ZERO)
+fn sum_days(days: &[MealPrepDay]) -> Result<Idr> {
+    days.iter()
+        .try_fold(Idr::ZERO, |total, day| {
+            total.checked_add(day.estimated_cost)
+        })
+        .ok_or_else(|| AppError::internal("estimated total overflowed i64"))
 }
 
 #[cfg(test)]
@@ -625,6 +641,54 @@ mod tests {
         assert_eq!(repo.insert_days_count(), 1, "two callers, one insert");
         let rows = repo.find_days(prep.id).await.unwrap();
         assert_eq!(rows.len(), 7);
+    }
+
+    #[tokio::test]
+    async fn sum_overflow_returns_error_instead_of_silent_zero() {
+        let (service, repo, _cache) = build();
+        let prep = sample_prep(MealPrepStatus::MenuGenerated, None);
+        repo.preps.lock().unwrap().insert(prep.id, prep.clone());
+        let days: Vec<MealPrepDay> = (0..7)
+            .map(|i| {
+                sample_day(
+                    prep.id,
+                    week_start() + Duration::days(i),
+                    DayStatus::Chosen,
+                    i64::MAX,
+                )
+            })
+            .collect();
+        repo.days.lock().unwrap().insert(prep.id, days);
+
+        let error = service.submit(prep.id).await.unwrap_err();
+        assert_eq!(error.status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(error.code, "INTERNAL");
+    }
+
+    #[tokio::test]
+    async fn generate_heals_stale_status_when_menu_exists() {
+        let (service, repo, _cache) = build();
+        let prep = sample_prep(MealPrepStatus::Draft, None);
+        repo.preps.lock().unwrap().insert(prep.id, prep.clone());
+        repo.days.lock().unwrap().insert(
+            prep.id,
+            (0..7)
+                .map(|i| {
+                    sample_day(
+                        prep.id,
+                        week_start() + Duration::days(i),
+                        DayStatus::Proposed,
+                        1_000,
+                    )
+                })
+                .collect(),
+        );
+
+        let days = service.generate(prep.id).await.unwrap();
+        assert_eq!(days.len(), 7);
+        let stored = repo.preps.lock().unwrap().get(&prep.id).cloned().unwrap();
+        assert_eq!(stored.status, MealPrepStatus::MenuGenerated);
+        assert_eq!(stored.estimated_total.as_i64(), 7_000);
     }
 
     #[tokio::test]

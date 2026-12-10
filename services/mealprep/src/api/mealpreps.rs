@@ -8,6 +8,7 @@ use uuid::Uuid;
 
 use super::dto::{
     BudgetRequest, BudgetSuggestionResponse, ChooseRequest, CreateMealPrepRequest, ListQuery,
+    SuggestionQuery,
 };
 use super::{AppCache, AppRepositories, AppState};
 
@@ -108,13 +109,13 @@ where
 
 pub async fn budget_suggestion<R, C>(
     State(state): State<AppState<R, C>>,
-    Query(query): Query<ListQuery>,
+    Query(query): Query<SuggestionQuery>,
 ) -> Result<Json<BudgetSuggestionResponse>>
 where
     R: AppRepositories + Send + Sync + 'static,
     C: AppCache + Send + Sync + 'static,
 {
-    let owner = query.owner.unwrap_or_default();
+    let owner = query.into_owner()?;
     Ok(Json(state.service.suggest_budget(&owner).await?.into()))
 }
 
@@ -471,6 +472,37 @@ mod tests {
         assert_eq!(body["error"]["code"], "INVALID_PAGINATION");
 
         let (status, body) = call(&app, get("/api/v1/meal-preps?offset=-5")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["error"]["code"], "INVALID_PAGINATION");
+    }
+
+    #[tokio::test]
+    async fn add_price_for_unknown_ingredient_returns_404() {
+        let (app, _repo) = test_app().await;
+        let (status, body) = call(
+            &app,
+            post(
+                &format!("/api/v1/ingredients/{}/prices", Uuid::new_v4()),
+                json!({"price_per_unit_idr": 2_000}),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body["error"]["code"], "INGREDIENT_NOT_FOUND");
+    }
+
+    #[tokio::test]
+    async fn budget_suggestion_without_owner_returns_400() {
+        let (app, _repo) = test_app().await;
+        let (status, body) = call(&app, get("/api/v1/meal-preps/budget-suggestion")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["error"]["code"], "INVALID_OWNER");
+    }
+
+    #[tokio::test]
+    async fn excessive_pagination_returns_400() {
+        let (app, _repo) = test_app().await;
+        let (status, body) = call(&app, get("/api/v1/meal-preps?limit=1000")).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(body["error"]["code"], "INVALID_PAGINATION");
     }
