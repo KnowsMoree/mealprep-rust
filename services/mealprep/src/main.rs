@@ -1,10 +1,13 @@
+use std::sync::Arc;
 use std::time::Duration;
 
-use axum::Router;
 use axum::http::{HeaderName, StatusCode};
 use common_config::AppConfig;
 use common_telemetry::init_tracing;
-use mealprep::api::health::health_router;
+use mealprep::api::{AppState, router};
+use mealprep::cache::RedisCache;
+use mealprep::repositories::sqlx::SqlxRepositories;
+use mealprep::service::MealPrepService;
 use sqlx::postgres::PgPoolOptions;
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer};
@@ -13,7 +16,7 @@ use tower_http::trace::TraceLayer;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let config = AppConfig::from_env()?;
+    let config = Arc::new(AppConfig::from_env()?);
     init_tracing(&config.log_filter, config.log_json);
 
     let pool = PgPoolOptions::new()
@@ -25,9 +28,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
     sqlx::migrate!("./migrations").run(&pool).await?;
 
+    let cache = Arc::new(RedisCache::new(&config.redis_url).await?);
+    let repo = Arc::new(SqlxRepositories::new(pool.clone()));
+    let service = Arc::new(MealPrepService::new(repo, cache, config.clone()));
+
     let request_id = HeaderName::from_static("x-request-id");
-    let app = Router::new()
-        .merge(health_router(pool.clone()))
+    let app = router(AppState::new(service, pool))
         .layer(PropagateRequestIdLayer::new(request_id.clone()))
         .layer(TraceLayer::new_for_http())
         .layer(TimeoutLayer::with_status_code(

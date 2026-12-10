@@ -246,3 +246,81 @@ impl IdempotencyStore for InMemoryCache {
         Ok(())
     }
 }
+
+/// A cache that is always down, for testing graceful degradation.
+#[derive(Default)]
+pub struct FailingCache;
+
+impl Cache for FailingCache {
+    async fn get(&self, _key: &str) -> Result<Option<String>, CacheError> {
+        Err(CacheError::Unavailable)
+    }
+
+    async fn set(&self, _key: &str, _value: &str, _ttl_secs: u64) -> Result<(), CacheError> {
+        Err(CacheError::Unavailable)
+    }
+
+    async fn delete(&self, _key: &str) -> Result<(), CacheError> {
+        Err(CacheError::Unavailable)
+    }
+}
+
+impl IdempotencyStore for FailingCache {
+    async fn acquire(&self, _key: &str, _ttl_secs: u64) -> Result<bool, CacheError> {
+        Err(CacheError::Unavailable)
+    }
+
+    async fn release(&self, _key: &str) -> Result<(), CacheError> {
+        Err(CacheError::Unavailable)
+    }
+}
+
+/// A working cache with call counters, for asserting cache behaviour.
+#[derive(Default)]
+pub struct CountingCache {
+    pub inner: InMemoryCache,
+    pub gets: Arc<AtomicUsize>,
+    pub sets: Arc<AtomicUsize>,
+    pub deletes: Arc<AtomicUsize>,
+}
+
+impl CountingCache {
+    pub fn get_count(&self) -> usize {
+        self.gets.load(Ordering::SeqCst)
+    }
+
+    pub fn set_count(&self) -> usize {
+        self.sets.load(Ordering::SeqCst)
+    }
+
+    pub fn delete_count(&self) -> usize {
+        self.deletes.load(Ordering::SeqCst)
+    }
+}
+
+impl Cache for CountingCache {
+    async fn get(&self, key: &str) -> Result<Option<String>, CacheError> {
+        self.gets.fetch_add(1, Ordering::SeqCst);
+        self.inner.get(key).await
+    }
+
+    async fn set(&self, key: &str, value: &str, ttl_secs: u64) -> Result<(), CacheError> {
+        self.sets.fetch_add(1, Ordering::SeqCst);
+        self.inner.set(key, value, ttl_secs).await
+    }
+
+    async fn delete(&self, key: &str) -> Result<(), CacheError> {
+        self.deletes.fetch_add(1, Ordering::SeqCst);
+        self.inner.delete(key).await
+    }
+}
+
+impl IdempotencyStore for CountingCache {
+    async fn acquire(&self, key: &str, ttl_secs: u64) -> Result<bool, CacheError> {
+        self.inner.acquire(key, ttl_secs).await
+    }
+
+    async fn release(&self, key: &str) -> Result<(), CacheError> {
+        self.inner.release(key).await
+    }
+}

@@ -26,10 +26,7 @@ pub struct InitiateInput {
 
 pub struct MealPrepService<R, C> {
     repo: Arc<R>,
-    // Wired in the cache and concurrency tasks.
-    #[allow(dead_code)]
     cache: Arc<C>,
-    #[allow(dead_code)]
     config: Arc<AppConfig>,
 }
 
@@ -64,10 +61,12 @@ where
             .insert_snapshot(prep.id, &snapshot)
             .await
             .map_err(repo_error)?;
+        self.invalidate(prep.id).await;
         Ok(prep)
     }
 
-    /// Propose seven days. Idempotent: an existing full menu is returned as-is.
+    /// Propose seven days. Idempotent: an existing full menu is returned as-is,
+    /// and a concurrent caller holding the lease never scores twice.
     pub async fn generate(&self, prep_id: Uuid) -> Result<Vec<MealPrepDay>> {
         let prep = self.load_prep(prep_id).await?;
         if prep.status == MealPrepStatus::Submitted {
@@ -81,6 +80,25 @@ where
             return Ok(existing);
         }
 
+        let lease_key = format!("generation:{prep_id}");
+        let acquired = self
+            .cache
+            .acquire(&lease_key, self.config.cache_ttl_secs)
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!(error = %e, "idempotency lease unavailable; proceeding");
+                true
+            });
+        if !acquired {
+            return self.repo.find_days(prep_id).await.map_err(repo_error);
+        }
+        let result = self.generate_menu(prep).await;
+        let _ = self.cache.release(&lease_key).await;
+        result
+    }
+
+    async fn generate_menu(&self, prep: MealPrep) -> Result<Vec<MealPrepDay>> {
+        let prep_id = prep.id;
         let snapshot = self
             .repo
             .find_snapshot(prep_id)
@@ -119,6 +137,7 @@ where
         updated.status = MealPrepStatus::MenuGenerated;
         updated.estimated_total = sum_days(&days);
         self.repo.update(&updated).await.map_err(repo_error)?;
+        self.invalidate(prep_id).await;
         Ok(days)
     }
 
@@ -171,6 +190,7 @@ where
         let mut updated = prep;
         updated.estimated_total = sum_days(&days);
         self.repo.update(&updated).await.map_err(repo_error)?;
+        self.invalidate(prep_id).await;
         Ok(chosen)
     }
 
@@ -194,6 +214,7 @@ where
         prep.submitted_at = Some(Utc::now().naive_utc());
         prep.estimated_total = sum_days(&days);
         self.repo.update(&prep).await.map_err(repo_error)?;
+        self.invalidate(prep_id).await;
         Ok(prep)
     }
 
@@ -208,10 +229,23 @@ where
         }
         prep.estimated_total = sum_days(&days);
         self.repo.update(&prep).await.map_err(repo_error)?;
+        self.invalidate(prep_id).await;
         Ok(prep)
     }
 
+    /// Detail reads through Redis, falling back to PostgreSQL on any cache
+    /// problem so an unavailable cache never turns into a 500.
     pub async fn detail(&self, prep_id: Uuid) -> Result<MealPrepDetail> {
+        let key = cache_key(prep_id);
+        match self.cache.get(&key).await {
+            Ok(Some(raw)) => match serde_json::from_str::<MealPrepDetail>(&raw) {
+                Ok(detail) => return Ok(detail),
+                Err(e) => tracing::warn!(error = %e, "ignoring unreadable cache entry"),
+            },
+            Ok(None) => {}
+            Err(e) => tracing::warn!(error = %e, "cache unavailable; reading database"),
+        }
+
         let prep = self.load_prep(prep_id).await?;
         let days = self.repo.find_days(prep_id).await.map_err(repo_error)?;
         let snapshot = self
@@ -219,11 +253,17 @@ where
             .find_snapshot(prep_id)
             .await
             .map_err(repo_error)?;
-        Ok(MealPrepDetail {
+        let detail = MealPrepDetail {
             prep,
             days,
             snapshot,
-        })
+        };
+        if let Ok(raw) = serde_json::to_string(&detail)
+            && let Err(e) = self.cache.set(&key, &raw, self.config.cache_ttl_secs).await
+        {
+            tracing::warn!(error = %e, "could not cache meal prep detail");
+        }
+        Ok(detail)
     }
 
     pub async fn list(&self, filter: MealPrepFilter) -> Result<Vec<MealPrep>> {
@@ -282,6 +322,16 @@ where
             .map_err(repo_error)?
             .ok_or_else(|| AppError::not_found("PREP_NOT_FOUND", format!("meal prep {id} not found")))
     }
+
+    async fn invalidate(&self, prep_id: Uuid) {
+        if let Err(e) = self.cache.delete(&cache_key(prep_id)).await {
+            tracing::warn!(error = %e, "could not invalidate cached meal prep");
+        }
+    }
+}
+
+fn cache_key(prep_id: Uuid) -> String {
+    format!("cache:{prep_id}")
 }
 
 fn repo_error(error: RepositoryError) -> AppError {
@@ -306,7 +356,9 @@ mod tests {
         Ingredient, IngredientCategory, IngredientPrice, Recipe, RecipeIngredient, Unit,
     };
 
-    use crate::repositories::testing::{InMemoryCache, InMemoryRepositories};
+    use crate::repositories::testing::{
+        CountingCache, FailingCache, InMemoryCache, InMemoryRepositories,
+    };
 
     fn date(y: i32, m: u32, d: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(y, m, d).unwrap()
@@ -504,5 +556,59 @@ mod tests {
         let empty = service.suggest_budget("nobody").await.unwrap();
         assert_eq!(empty.suggested_budget_idr, None);
         assert_eq!(empty.based_on, 0);
+    }
+
+    #[tokio::test]
+    async fn detail_uses_cache_then_invalidates_on_mutation() {
+        let repo = Arc::new(InMemoryRepositories::default());
+        let cache = Arc::new(CountingCache::default());
+        let service = MealPrepService::new(repo.clone(), cache.clone(), test_config());
+        let prep = sample_prep(MealPrepStatus::Draft, None);
+        repo.preps.lock().unwrap().insert(prep.id, prep.clone());
+        let days: Vec<MealPrepDay> = (0..7)
+            .map(|i| sample_day(prep.id, week_start() + Duration::days(i), DayStatus::Proposed, 1_000))
+            .collect();
+        repo.days.lock().unwrap().insert(prep.id, days);
+
+        service.detail(prep.id).await.unwrap();
+        service.detail(prep.id).await.unwrap();
+        assert_eq!(repo.find_days_count(), 1, "second detail must hit the cache");
+        assert_eq!(cache.set_count(), 1);
+
+        service
+            .set_budget(prep.id, Idr::try_from(7_000).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(cache.delete_count(), 1, "mutation must invalidate detail");
+    }
+
+    #[tokio::test]
+    async fn detail_survives_cache_failure() {
+        let repo = Arc::new(InMemoryRepositories::default());
+        let service = MealPrepService::new(repo.clone(), Arc::new(FailingCache), test_config());
+        let prep = sample_prep(MealPrepStatus::Draft, None);
+        repo.preps.lock().unwrap().insert(prep.id, prep.clone());
+
+        let detail = service.detail(prep.id).await.unwrap();
+        assert_eq!(detail.prep.id, prep.id);
+        assert_eq!(detail.days.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn idempotency_lease_blocks_duplicate_generate() {
+        let repo = Arc::new(InMemoryRepositories::default());
+        let cache = Arc::new(InMemoryCache::default());
+        let service = MealPrepService::new(repo.clone(), cache.clone(), test_config());
+        let prep = sample_prep(MealPrepStatus::Draft, None);
+        repo.preps.lock().unwrap().insert(prep.id, prep.clone());
+        cache
+            .leases
+            .lock()
+            .unwrap()
+            .insert(format!("generation:{}", prep.id));
+
+        let days = service.generate(prep.id).await.unwrap();
+        assert!(days.is_empty());
+        assert_eq!(repo.insert_days_count(), 0, "must not score while leased");
     }
 }
