@@ -1,7 +1,7 @@
 # MealPrep Learning Workspace — Design
 
 Date: 2026-12-09
-Status: draft (awaiting approval)
+Status: approved
 
 ## Intent and why
 

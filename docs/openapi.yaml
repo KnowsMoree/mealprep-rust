@@ -1,0 +1,650 @@
+openapi: 3.1.0
+info:
+  title: MealPrep API
+  version: 0.1.0
+  description: |
+    Meal-prep planner: initiate a week, generate an Indonesian menu from the
+    frozen ingredient snapshot and budget, choose day by day, submit, then query.
+
+    Money is integer Indonesian rupiah (`Idr`, int64, >= 0). Quantities are
+    integers in the ingredient's unit (`piece | gram | ml`). Estimates are
+    rounded to the nearest 1,000 IDR.
+
+    Every application error uses the envelope
+    `{"error": {"code": "STABLE_CODE", "message": "human text"}}`:
+    400 bad input, 404 missing resource, 409 invalid state transition,
+    500 internal failure.
+servers:
+  - url: http://localhost:3000
+tags:
+  - name: meal-preps
+  - name: catalog
+  - name: health
+
+paths:
+  /api/v1/meal-preps:
+    get:
+      tags: [meal-preps]
+      summary: List meal preps
+      parameters:
+        - $ref: '#/components/parameters/Owner'
+        - $ref: '#/components/parameters/From'
+        - $ref: '#/components/parameters/To'
+        - $ref: '#/components/parameters/Status'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+      responses:
+        '200':
+          description: Matching preps, newest week first.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/MealPrep'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+    post:
+      tags: [meal-preps]
+      summary: Initiate a draft meal prep
+      description: Snapshots the available ingredients and their current prices.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateMealPrepRequest'
+      responses:
+        '201':
+          description: Draft created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MealPrep'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  /api/v1/meal-preps/budget-suggestion:
+    get:
+      tags: [meal-preps]
+      summary: Suggest a budget from the owner's history
+      description: |
+        Average of the owner's last five submitted totals, rounded to 1,000.
+        With no history: 200 with `suggested_budget_idr: null, based_on: 0`.
+        Registered before `/{id}` so the literal path always wins.
+      parameters:
+        - $ref: '#/components/parameters/Owner'
+      responses:
+        '200':
+          description: Suggestion (possibly null).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BudgetSuggestionResponse'
+
+  /api/v1/meal-preps/{id}:
+    get:
+      tags: [meal-preps]
+      summary: Meal prep detail (cached in Redis)
+      description: Cached under `cache:{id}` with a TTL; mutations invalidate it.
+      parameters:
+        - $ref: '#/components/parameters/MealPrepId'
+      responses:
+        '200':
+          description: Prep, its seven days and the ingredient snapshot.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MealPrepDetail'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/meal-preps/{id}/menu:
+    get:
+      tags: [meal-preps]
+      summary: List proposed/chosen days
+      parameters:
+        - $ref: '#/components/parameters/MealPrepId'
+      responses:
+        '200':
+          description: The prep's days.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/MealPrepDay'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/meal-preps/{id}/menu/generate:
+    post:
+      tags: [meal-preps]
+      summary: Propose the seven-day menu
+      description: |
+        Idempotent: if seven days already exist they are returned unchanged.
+        Concurrent callers coalesce; a Redis lease may short-circuit scoring.
+      parameters:
+        - $ref: '#/components/parameters/MealPrepId'
+      responses:
+        '200':
+          description: The seven days.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/MealPrepDay'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: '`ALREADY_SUBMITTED` or `NO_FEASIBLE_RECIPE`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+
+  /api/v1/meal-preps/{id}/days/{date}/choose:
+    post:
+      tags: [meal-preps]
+      summary: Choose a recipe for one day
+      parameters:
+        - $ref: '#/components/parameters/MealPrepId'
+        - $ref: '#/components/parameters/DayDate'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChooseRequest'
+      responses:
+        '200':
+          description: The updated day.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MealPrepDay'
+        '400':
+          description: '`RECIPE_UNAVAILABLE`: an ingredient was not available at initiation.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '404':
+          description: '`PREP_NOT_FOUND`, `DAY_NOT_FOUND` or `RECIPE_NOT_FOUND`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '409':
+          description: '`ALREADY_SUBMITTED`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+
+  /api/v1/meal-preps/{id}/submit:
+    post:
+      tags: [meal-preps]
+      summary: Submit the prep
+      description: Requires all seven days chosen. Repeat submit is a 409.
+      parameters:
+        - $ref: '#/components/parameters/MealPrepId'
+      responses:
+        '200':
+          description: Submitted prep.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MealPrep'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: '`ALREADY_SUBMITTED` or `INCOMPLETE_MENU`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+
+  /api/v1/meal-preps/{id}/budget:
+    put:
+      tags: [meal-preps]
+      summary: Set or change the budget
+      description: |
+        Allowed before and after submission. Recomputes each day's `over_budget`
+        and the total from existing choices; never re-runs generation and never
+        changes the status.
+      parameters:
+        - $ref: '#/components/parameters/MealPrepId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BudgetRequest'
+      responses:
+        '200':
+          description: Updated prep.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MealPrep'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/ingredients:
+    get:
+      tags: [catalog]
+      summary: List ingredients
+      responses:
+        '200':
+          description: The catalog.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Ingredient'
+    post:
+      tags: [catalog]
+      summary: Insert an ingredient
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateIngredientRequest'
+      responses:
+        '201':
+          description: Created ingredient.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Ingredient'
+
+  /api/v1/ingredients/{id}/prices:
+    post:
+      tags: [catalog]
+      summary: Append a price for an ingredient
+      parameters:
+        - $ref: '#/components/parameters/IngredientId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AddPriceRequest'
+      responses:
+        '201':
+          description: Price appended.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  /api/v1/recipes:
+    get:
+      tags: [catalog]
+      summary: List recipes
+      responses:
+        '200':
+          description: Seeded Indonesian recipes.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Recipe'
+
+  /health/live:
+    get:
+      tags: [health]
+      summary: Liveness
+      responses:
+        '200':
+          description: The process is up.
+          content:
+            text/plain:
+              schema:
+                type: string
+                example: ok
+
+  /health/ready:
+    get:
+      tags: [health]
+      summary: Readiness
+      description: Answers after a `SELECT 1` against PostgreSQL.
+      responses:
+        '200':
+          description: Ready.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: ready
+        '500':
+          description: Database not ready.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+
+components:
+  parameters:
+    MealPrepId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    IngredientId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    DayDate:
+      name: date
+      in: path
+      required: true
+      description: One of the seven day dates.
+      schema:
+        type: string
+        format: date
+        example: '2026-12-10'
+    Owner:
+      name: owner
+      in: query
+      required: false
+      schema:
+        type: string
+    From:
+      name: from
+      in: query
+      required: false
+      description: Earliest week_start (inclusive).
+      schema:
+        type: string
+        format: date
+    To:
+      name: to
+      in: query
+      required: false
+      description: Latest week_start (inclusive).
+      schema:
+        type: string
+        format: date
+    Status:
+      name: status
+      in: query
+      required: false
+      schema:
+        $ref: '#/components/schemas/MealPrepStatus'
+    Limit:
+      name: limit
+      in: query
+      required: false
+      schema:
+        type: integer
+        format: int64
+        default: 50
+        minimum: 1
+    Offset:
+      name: offset
+      in: query
+      required: false
+      schema:
+        type: integer
+        format: int64
+        default: 0
+        minimum: 0
+
+  responses:
+    BadRequest:
+      description: Invalid input. Codes include `INVALID_BUDGET`, `INVALID_STATUS`.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    NotFound:
+      description: No meal prep with that id.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+
+  schemas:
+    ErrorEnvelope:
+      type: object
+      required: [error]
+      properties:
+        error:
+          $ref: '#/components/schemas/Error'
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          description: Stable machine-readable code.
+          examples: [PREP_NOT_FOUND]
+        message:
+          type: string
+
+    MealPrepStatus:
+      type: string
+      enum: [draft, menu_generated, submitted]
+
+    DayStatus:
+      type: string
+      enum: [proposed, chosen]
+
+    Unit:
+      type: string
+      enum: [piece, gram, ml]
+
+    IngredientCategory:
+      type: string
+      enum: [vegetable, protein, carb, spice, other]
+
+    Idr:
+      type: integer
+      format: int64
+      minimum: 0
+      description: Non-negative Indonesian rupiah amount.
+
+    MealPrep:
+      type: object
+      required:
+        [id, owner, week_start, status, estimated_total, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        owner:
+          type: string
+        week_start:
+          type: string
+          format: date
+        budget:
+          oneOf:
+            - $ref: '#/components/schemas/Idr'
+            - type: 'null'
+        status:
+          $ref: '#/components/schemas/MealPrepStatus'
+        estimated_total:
+          $ref: '#/components/schemas/Idr'
+        created_at:
+          type: string
+          description: UTC naive datetime, e.g. `2026-12-09T12:34:56`.
+        submitted_at:
+          oneOf:
+            - type: string
+            - type: 'null'
+
+    MealPrepDay:
+      type: object
+      required:
+        [id, meal_prep_id, day_date, status, estimated_cost, over_budget]
+      properties:
+        id:
+          type: string
+          format: uuid
+        meal_prep_id:
+          type: string
+          format: uuid
+        day_date:
+          type: string
+          format: date
+        recipe_id:
+          oneOf:
+            - type: string
+              format: uuid
+            - type: 'null'
+        status:
+          $ref: '#/components/schemas/DayStatus'
+        estimated_cost:
+          $ref: '#/components/schemas/Idr'
+        over_budget:
+          type: boolean
+
+    IngredientSnapshot:
+      type: object
+      required: [ingredient_id, name, unit, price]
+      description: Ingredient and price frozen at initiation.
+      properties:
+        ingredient_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        unit:
+          $ref: '#/components/schemas/Unit'
+        price:
+          $ref: '#/components/schemas/Idr'
+
+    MealPrepDetail:
+      type: object
+      required: [prep, days, snapshot]
+      properties:
+        prep:
+          $ref: '#/components/schemas/MealPrep'
+        days:
+          type: array
+          items:
+            $ref: '#/components/schemas/MealPrepDay'
+        snapshot:
+          type: array
+          items:
+            $ref: '#/components/schemas/IngredientSnapshot'
+
+    Ingredient:
+      type: object
+      required: [id, name, category, unit, available, region]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        category:
+          $ref: '#/components/schemas/IngredientCategory'
+        unit:
+          $ref: '#/components/schemas/Unit'
+        available:
+          type: boolean
+        region:
+          type: string
+          example: id
+
+    Recipe:
+      type: object
+      required: [id, name, description, tags]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        description:
+          type: string
+        tags:
+          type: array
+          items:
+            type: string
+
+    CreateMealPrepRequest:
+      type: object
+      required: [owner, week_start]
+      properties:
+        owner:
+          type: string
+        week_start:
+          type: string
+          format: date
+          description: First of seven consecutive days.
+        budget_idr:
+          $ref: '#/components/schemas/Idr'
+        region:
+          type: string
+          default: id
+
+    ChooseRequest:
+      type: object
+      required: [recipe_id]
+      properties:
+        recipe_id:
+          type: string
+          format: uuid
+
+    BudgetRequest:
+      type: object
+      required: [budget_idr]
+      properties:
+        budget_idr:
+          $ref: '#/components/schemas/Idr'
+
+    CreateIngredientRequest:
+      type: object
+      required: [name, category, unit]
+      properties:
+        name:
+          type: string
+        category:
+          $ref: '#/components/schemas/IngredientCategory'
+        unit:
+          $ref: '#/components/schemas/Unit'
+        available:
+          type: boolean
+          default: true
+        region:
+          type: string
+          default: id
+
+    AddPriceRequest:
+      type: object
+      required: [price_per_unit_idr]
+      properties:
+        price_per_unit_idr:
+          $ref: '#/components/schemas/Idr'
+        effective_from:
+          type: string
+          description: UTC naive datetime; defaults to now.
+
+    BudgetSuggestionResponse:
+      type: object
+      required: [suggested_budget_idr, based_on]
+      properties:
+        suggested_budget_idr:
+          oneOf:
+            - $ref: '#/components/schemas/Idr'
+            - type: 'null'
+        based_on:
+          type: integer
+          minimum: 0
+          description: How many submitted preps the average used.
