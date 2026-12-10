@@ -45,7 +45,7 @@ traits, `Send`, `Arc`/`Mutex`, …) to exact files and symbols, see
 
 ## 4. Ownership
 
-- `services/mealprep/src/main.rs` → builds `Arc<AppConfig>`, `Arc<RedisCache>`,
+- `services/mealprep/src/main.rs` → builds `Arc<AppConfig>`, `Arc<CacheBackend>`,
   `Arc<SqlxRepositories>` and clones the `Arc`s instead of the data.
 - `services/mealprep/src/service.rs` → `generate_menu(prep: MealPrep)` takes the prep by value
   because it updates and stores it; `load_prep` returns an owned `MealPrep`.
