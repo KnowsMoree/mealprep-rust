@@ -59,7 +59,30 @@ pub trait MealPrepRepository {
         &self,
         day: &MealPrepDay,
     ) -> impl Future<Output = Result<(), RepositoryError>> + Send;
-    fn update(&self, prep: &MealPrep) -> impl Future<Output = Result<(), RepositoryError>> + Send;
+    fn update_estimate(
+        &self,
+        id: Uuid,
+        total: Idr,
+    ) -> impl Future<Output = Result<(), RepositoryError>> + Send;
+    fn update_budget(
+        &self,
+        id: Uuid,
+        budget: Idr,
+        total: Idr,
+    ) -> impl Future<Output = Result<(), RepositoryError>> + Send;
+    fn mark_menu_generated(
+        &self,
+        id: Uuid,
+        total: Idr,
+    ) -> impl Future<Output = Result<(), RepositoryError>> + Send;
+    /// Returns `false` when the prep was already submitted (the caller maps
+    /// that to a 409).
+    fn mark_submitted(
+        &self,
+        id: Uuid,
+        total: Idr,
+        submitted_at: chrono::NaiveDateTime,
+    ) -> impl Future<Output = Result<bool, RepositoryError>> + Send;
     fn list(
         &self,
         filter: &MealPrepFilter,

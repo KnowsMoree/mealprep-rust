@@ -40,7 +40,7 @@ flowchart TB
 
 | Failure | Behaviour | Where |
 |---|---|---|
-| Redis down | `get` misses and the DB answers; `set`/`delete`/`release` log and continue; `acquire` fails open | `cache/redis.rs` |
+| Redis down | at startup: warns and runs with a no-op cache; at runtime: `get` misses and the DB answers, `set`/`delete`/`release` log and continue, `acquire` fails open | `cache/mod.rs`, `cache/redis.rs` |
 | PostgreSQL down | startup fails fast; readiness returns 500 while running | `main.rs`, `health::ready` |
 | Two concurrent generates | one scoring run; the other coalesces or reads the seven days | `GenerationCoordinator`, DB guard |
 | Duplicate rows on race | `ON CONFLICT (meal_prep_id, day_date) DO NOTHING` | `repositories/sqlx.rs` |
@@ -74,7 +74,7 @@ docker compose up -d db redis
 cp .env.example .env
 cargo run -p mealprep
 cargo run -p mealprep --bin admin -- add-price --name bayam --price-idr 25 --effective-from 2026-12-09T00:00:00Z
-DATABASE_URL=postgres://mealprep:mealprep@localhost:5432/mealprep cargo test -p mealprep --features integration
+DATABASE_URL=postgres://mealprep:mealprep@localhost:5432/mealprep_rust cargo test -p mealprep --features integration
 ```
 
 `cargo test --workspace` needs neither database nor Redis.

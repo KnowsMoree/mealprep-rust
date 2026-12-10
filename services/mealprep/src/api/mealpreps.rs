@@ -464,6 +464,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn negative_pagination_returns_400() {
+        let (app, _repo) = test_app().await;
+        let (status, body) = call(&app, get("/api/v1/meal-preps?limit=-1")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["error"]["code"], "INVALID_PAGINATION");
+
+        let (status, body) = call(&app, get("/api/v1/meal-preps?offset=-5")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["error"]["code"], "INVALID_PAGINATION");
+    }
+
+    #[tokio::test]
     async fn ingredient_routes_round_trip() {
         let (app, _repo) = test_app().await;
         let (status, body) = call(

@@ -138,7 +138,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          description: '`ALREADY_SUBMITTED` or `NO_FEASIBLE_RECIPE`.'
+          description: '`ALREADY_SUBMITTED`, `GENERATION_IN_PROGRESS` or `NO_FEASIBLE_RECIPE`.'
           content:
             application/json:
               schema:
@@ -406,7 +406,9 @@ components:
 
   responses:
     BadRequest:
-      description: Invalid input. Codes include `INVALID_BUDGET`, `INVALID_STATUS`.
+      description: >-
+        Invalid input. Codes include `INVALID_BUDGET`, `INVALID_STATUS`,
+        `INVALID_PAGINATION` and `INVALID_PRICE`.
       content:
         application/json:
           schema:

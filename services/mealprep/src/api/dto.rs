@@ -74,13 +74,21 @@ impl ListQuery {
                     .map_err(|_| AppError::bad_request("INVALID_STATUS", "unknown status"))
             })
             .transpose()?;
+        let limit = self.limit.unwrap_or(50);
+        let offset = self.offset.unwrap_or(0);
+        if limit < 1 || offset < 0 {
+            return Err(AppError::bad_request(
+                "INVALID_PAGINATION",
+                "limit must be >= 1 and offset must be >= 0",
+            ));
+        }
         Ok(MealPrepFilter {
             owner: self.owner,
             from: self.from,
             to: self.to,
             status,
-            limit: self.limit.unwrap_or(50),
-            offset: self.offset.unwrap_or(0),
+            limit,
+            offset,
         })
     }
 }

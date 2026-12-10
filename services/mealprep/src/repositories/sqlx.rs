@@ -195,6 +195,8 @@ impl MealPrepRepository for SqlxRepositories {
         prep_id: Uuid,
         items: &[IngredientSnapshot],
     ) -> Result<(), RepositoryError> {
+        // One transaction so a half-written snapshot is never visible.
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
         for item in items {
             sqlx::query(
                 "INSERT INTO meal_prep_ingredients \
@@ -206,10 +208,11 @@ impl MealPrepRepository for SqlxRepositories {
             .bind(&item.name)
             .bind(item.unit.as_str())
             .bind(item.price.as_i64())
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await
             .map_err(db_err)?;
         }
+        tx.commit().await.map_err(db_err)?;
         Ok(())
     }
 
@@ -218,6 +221,8 @@ impl MealPrepRepository for SqlxRepositories {
         prep_id: Uuid,
         days: &[MealPrepDay],
     ) -> Result<(), RepositoryError> {
+        // One transaction so a reader never sees a half-inserted menu.
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
         for day in days {
             sqlx::query(
                 "INSERT INTO meal_prep_days \
@@ -232,10 +237,11 @@ impl MealPrepRepository for SqlxRepositories {
             .bind(day.status.as_str())
             .bind(day.estimated_cost.as_i64())
             .bind(day.over_budget)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await
             .map_err(db_err)?;
         }
+        tx.commit().await.map_err(db_err)?;
         Ok(())
     }
 
@@ -284,22 +290,64 @@ impl MealPrepRepository for SqlxRepositories {
         Ok(())
     }
 
-    async fn update(&self, prep: &MealPrep) -> Result<(), RepositoryError> {
+    async fn update_estimate(&self, id: Uuid, total: Idr) -> Result<(), RepositoryError> {
+        sqlx::query("UPDATE meal_preps SET estimated_total_idr = $2 WHERE id = $1")
+            .bind(id)
+            .bind(total.as_i64())
+            .execute(&self.pool)
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn update_budget(
+        &self,
+        id: Uuid,
+        budget: Idr,
+        total: Idr,
+    ) -> Result<(), RepositoryError> {
         sqlx::query(
-            "UPDATE meal_preps SET owner = $2, week_start = $3, budget_idr = $4, status = $5, \
-             estimated_total_idr = $6, submitted_at = $7 WHERE id = $1",
+            "UPDATE meal_preps SET budget_idr = $2, estimated_total_idr = $3 WHERE id = $1",
         )
-        .bind(prep.id)
-        .bind(&prep.owner)
-        .bind(prep.week_start)
-        .bind(prep.budget.map(Idr::as_i64))
-        .bind(prep.status.as_str())
-        .bind(prep.estimated_total.as_i64())
-        .bind(prep.submitted_at.map(to_utc))
+        .bind(id)
+        .bind(budget.as_i64())
+        .bind(total.as_i64())
         .execute(&self.pool)
         .await
         .map_err(db_err)?;
         Ok(())
+    }
+
+    async fn mark_menu_generated(&self, id: Uuid, total: Idr) -> Result<(), RepositoryError> {
+        sqlx::query(
+            "UPDATE meal_preps SET status = 'menu_generated', estimated_total_idr = $2 \
+             WHERE id = $1 AND status <> 'submitted'",
+        )
+        .bind(id)
+        .bind(total.as_i64())
+        .execute(&self.pool)
+        .await
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn mark_submitted(
+        &self,
+        id: Uuid,
+        total: Idr,
+        submitted_at: NaiveDateTime,
+    ) -> Result<bool, RepositoryError> {
+        let result = sqlx::query(
+            "UPDATE meal_preps SET status = 'submitted', submitted_at = $2, estimated_total_idr = $3 \
+             WHERE id = $1 AND status <> 'submitted'",
+        )
+        .bind(id)
+        .bind(to_utc(submitted_at))
+        .bind(total.as_i64())
+        .execute(&self.pool)
+        .await
+        .map_err(db_err)?;
+        Ok(result.rows_affected() == 1)
     }
 
     async fn list(&self, filter: &MealPrepFilter) -> Result<Vec<MealPrep>, RepositoryError> {
@@ -456,8 +504,11 @@ impl RecipeRepository for SqlxRepositories {
 
 #[cfg(all(test, feature = "integration"))]
 mod tests {
-    use chrono::Utc;
-    use mealprep_domain::{Idr, Ingredient, IngredientCategory, IngredientPrice, Unit};
+    use chrono::{NaiveDate, Utc};
+    use mealprep_domain::{
+        Idr, Ingredient, IngredientCategory, IngredientPrice, MealPrep, MealPrepRepository,
+        MealPrepStatus, Unit,
+    };
     use sqlx::PgPool;
     use uuid::Uuid;
 
@@ -501,6 +552,28 @@ mod tests {
                 .price
                 .as_i64(),
             25
+        );
+    }
+
+    #[sqlx::test]
+    async fn mark_submitted_is_conditional(pool: PgPool) {
+        let repo = SqlxRepositories::new(pool);
+        let prep = MealPrep {
+            id: Uuid::new_v4(),
+            owner: "owner".into(),
+            week_start: NaiveDate::from_ymd_opt(2026, 12, 10).unwrap(),
+            budget: None,
+            status: MealPrepStatus::MenuGenerated,
+            estimated_total: Idr::ZERO,
+            created_at: Utc::now().naive_utc(),
+            submitted_at: None,
+        };
+        repo.insert(&prep).await.unwrap();
+        let now = Utc::now().naive_utc();
+        assert!(repo.mark_submitted(prep.id, Idr::ZERO, now).await.unwrap());
+        assert!(
+            !repo.mark_submitted(prep.id, Idr::ZERO, now).await.unwrap(),
+            "second submit must report the conflict"
         );
     }
 }

@@ -10,7 +10,7 @@ services:
     volumes:
       - mealprep-db:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U mealprep -d mealprep"]
+      test: ["CMD-SHELL", "pg_isready -U mealprep -d mealprep_rust"]
       interval: 5s
       timeout: 5s
       retries: 10

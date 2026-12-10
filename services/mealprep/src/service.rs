@@ -105,7 +105,10 @@ where
                 true
             });
         if !acquired {
-            return self.repo.find_days(prep_id).await.map_err(repo_error);
+            return Err(AppError::conflict(
+                "GENERATION_IN_PROGRESS",
+                "menu generation is already running for this meal prep",
+            ));
         }
         let result = self.generate_menu(prep).await;
         let _ = self.cache.release(&lease_key).await;
@@ -153,10 +156,10 @@ where
             .map_err(repo_error)?;
 
         let days = self.repo.find_days(prep_id).await.map_err(repo_error)?;
-        let mut updated = prep;
-        updated.status = MealPrepStatus::MenuGenerated;
-        updated.estimated_total = sum_days(&days);
-        self.repo.update(&updated).await.map_err(repo_error)?;
+        self.repo
+            .mark_menu_generated(prep_id, sum_days(&days))
+            .await
+            .map_err(repo_error)?;
         self.invalidate(prep_id).await;
         Ok(days)
     }
@@ -181,9 +184,18 @@ where
             .find(|d| d.day_date == date)
             .ok_or_else(|| AppError::not_found("DAY_NOT_FOUND", format!("no day {date}")))?;
 
-        let required = self.repo.ingredients_for(recipe_id).await.map_err(|_| {
-            AppError::not_found("RECIPE_NOT_FOUND", format!("no recipe {recipe_id}"))
-        })?;
+        let recipes = self.repo.list_recipes().await.map_err(repo_error)?;
+        if !recipes.iter().any(|r| r.id == recipe_id) {
+            return Err(AppError::not_found(
+                "RECIPE_NOT_FOUND",
+                format!("no recipe {recipe_id}"),
+            ));
+        }
+        let required = self
+            .repo
+            .ingredients_for(recipe_id)
+            .await
+            .map_err(repo_error)?;
         let snapshot = self.repo.find_snapshot(prep_id).await.map_err(repo_error)?;
         let cost = estimate_cost(&required, &snapshot)
             .ok_or_else(|| {
@@ -201,9 +213,10 @@ where
         self.repo.update_day(day).await.map_err(repo_error)?;
         let chosen = day.clone();
 
-        let mut updated = prep;
-        updated.estimated_total = sum_days(&days);
-        self.repo.update(&updated).await.map_err(repo_error)?;
+        self.repo
+            .update_estimate(prep_id, sum_days(&days))
+            .await
+            .map_err(repo_error)?;
         self.invalidate(prep_id).await;
         Ok(chosen)
     }
@@ -224,10 +237,22 @@ where
                 "all seven days must be chosen before submit",
             ));
         }
+        let submitted_at = Utc::now().naive_utc();
+        let total = sum_days(&days);
+        if !self
+            .repo
+            .mark_submitted(prep_id, total, submitted_at)
+            .await
+            .map_err(repo_error)?
+        {
+            return Err(AppError::conflict(
+                "ALREADY_SUBMITTED",
+                "meal prep is already submitted",
+            ));
+        }
         prep.status = MealPrepStatus::Submitted;
-        prep.submitted_at = Some(Utc::now().naive_utc());
-        prep.estimated_total = sum_days(&days);
-        self.repo.update(&prep).await.map_err(repo_error)?;
+        prep.submitted_at = Some(submitted_at);
+        prep.estimated_total = total;
         self.invalidate(prep_id).await;
         Ok(prep)
     }
@@ -241,8 +266,12 @@ where
             day.over_budget = is_over_budget(Some(budget), day.estimated_cost);
             self.repo.update_day(day).await.map_err(repo_error)?;
         }
-        prep.estimated_total = sum_days(&days);
-        self.repo.update(&prep).await.map_err(repo_error)?;
+        let total = sum_days(&days);
+        self.repo
+            .update_budget(prep_id, budget, total)
+            .await
+            .map_err(repo_error)?;
+        prep.estimated_total = total;
         self.invalidate(prep_id).await;
         Ok(prep)
     }
@@ -658,8 +687,32 @@ mod tests {
             .unwrap()
             .insert(format!("generation:{}", prep.id));
 
-        let days = service.generate(prep.id).await.unwrap();
-        assert!(days.is_empty());
+        let error = service.generate(prep.id).await.unwrap_err();
+        assert_eq!(error.status, StatusCode::CONFLICT);
+        assert_eq!(error.code, "GENERATION_IN_PROGRESS");
         assert_eq!(repo.insert_days_count(), 0, "must not score while leased");
+    }
+
+    #[tokio::test]
+    async fn choose_unknown_recipe_returns_404() {
+        let (service, repo, _cache) = build();
+        let prep = sample_prep(MealPrepStatus::MenuGenerated, None);
+        repo.preps.lock().unwrap().insert(prep.id, prep.clone());
+        repo.days.lock().unwrap().insert(
+            prep.id,
+            vec![sample_day(
+                prep.id,
+                week_start(),
+                DayStatus::Proposed,
+                1_000,
+            )],
+        );
+
+        let error = service
+            .choose(prep.id, week_start(), Uuid::new_v4())
+            .await
+            .unwrap_err();
+        assert_eq!(error.status, StatusCode::NOT_FOUND);
+        assert_eq!(error.code, "RECIPE_NOT_FOUND");
     }
 }

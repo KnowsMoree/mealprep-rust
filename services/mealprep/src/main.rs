@@ -5,7 +5,7 @@ use axum::http::{HeaderName, StatusCode};
 use common_config::AppConfig;
 use common_telemetry::init_tracing;
 use mealprep::api::{AppState, router};
-use mealprep::cache::RedisCache;
+use mealprep::cache::CacheBackend;
 use mealprep::repositories::sqlx::SqlxRepositories;
 use mealprep::service::MealPrepService;
 use sqlx::postgres::PgPoolOptions;
@@ -28,7 +28,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
     sqlx::migrate!("./migrations").run(&pool).await?;
 
-    let cache = Arc::new(RedisCache::new(&config.redis_url).await?);
+    let cache = Arc::new(CacheBackend::from_url(&config.redis_url).await);
     let repo = Arc::new(SqlxRepositories::new(pool.clone()));
     let service = Arc::new(MealPrepService::new(repo, cache, config.clone()));
 

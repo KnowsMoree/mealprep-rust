@@ -5,16 +5,13 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use chrono::NaiveDateTime;
 use mealprep_domain::{
     Cache, CacheError, IdempotencyStore, Idr, Ingredient, IngredientPrice, IngredientRepository,
     IngredientSnapshot, MealPrep, MealPrepDay, MealPrepFilter, MealPrepRepository, MealPrepStatus,
     Recipe, RecipeIngredient, RecipeRepository, RepositoryError,
 };
 use uuid::Uuid;
-
-fn unavailable() -> RepositoryError {
-    RepositoryError::Unavailable("in-memory fake".to_owned())
-}
 
 /// A fake store shared by the service tests. Fields are public so a test can
 /// seed data and assert counters.
@@ -116,9 +113,52 @@ impl MealPrepRepository for InMemoryRepositories {
         Ok(())
     }
 
-    async fn update(&self, prep: &MealPrep) -> Result<(), RepositoryError> {
-        self.preps.lock().unwrap().insert(prep.id, prep.clone());
+    async fn update_estimate(&self, id: Uuid, total: Idr) -> Result<(), RepositoryError> {
+        if let Some(prep) = self.preps.lock().unwrap().get_mut(&id) {
+            prep.estimated_total = total;
+        }
         Ok(())
+    }
+
+    async fn update_budget(
+        &self,
+        id: Uuid,
+        budget: Idr,
+        total: Idr,
+    ) -> Result<(), RepositoryError> {
+        if let Some(prep) = self.preps.lock().unwrap().get_mut(&id) {
+            prep.budget = Some(budget);
+            prep.estimated_total = total;
+        }
+        Ok(())
+    }
+
+    async fn mark_menu_generated(&self, id: Uuid, total: Idr) -> Result<(), RepositoryError> {
+        if let Some(prep) = self.preps.lock().unwrap().get_mut(&id)
+            && prep.status != MealPrepStatus::Submitted
+        {
+            prep.status = MealPrepStatus::MenuGenerated;
+            prep.estimated_total = total;
+        }
+        Ok(())
+    }
+
+    async fn mark_submitted(
+        &self,
+        id: Uuid,
+        total: Idr,
+        submitted_at: NaiveDateTime,
+    ) -> Result<bool, RepositoryError> {
+        let mut preps = self.preps.lock().unwrap();
+        match preps.get_mut(&id) {
+            Some(prep) if prep.status != MealPrepStatus::Submitted => {
+                prep.status = MealPrepStatus::Submitted;
+                prep.submitted_at = Some(submitted_at);
+                prep.estimated_total = total;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
     }
 
     async fn list(&self, filter: &MealPrepFilter) -> Result<Vec<MealPrep>, RepositoryError> {
@@ -207,10 +247,14 @@ impl RecipeRepository for InMemoryRepositories {
         &self,
         recipe_id: Uuid,
     ) -> Result<Vec<RecipeIngredient>, RepositoryError> {
-        match self.recipe_ingredients.lock().unwrap().get(&recipe_id) {
-            Some(items) => Ok(items.clone()),
-            None => Err(unavailable()),
-        }
+        // Mirrors SQLx: an unknown recipe simply has no requirements.
+        Ok(self
+            .recipe_ingredients
+            .lock()
+            .unwrap()
+            .get(&recipe_id)
+            .cloned()
+            .unwrap_or_default())
     }
 }
 
