@@ -47,12 +47,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tokio::net::TcpListener::bind((config.http_host.as_str(), config.http_port)).await?;
     tracing::info!(port = config.http_port, "mealprep listening");
 
-    let server = axum::serve(listener, app).with_graceful_shutdown(shutdown_signal());
-    if tokio::time::timeout(Duration::from_secs(config.shutdown_timeout_secs), server)
-        .await
-        .is_err()
-    {
-        tracing::warn!("graceful shutdown timed out; exiting");
+    // Bound only the shutdown drain: the server runs until ctrl_c, then we give
+    // in-flight requests at most SHUTDOWN_TIMEOUT_SECS to finish.
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+    let server = axum::serve(listener, app).with_graceful_shutdown(async move {
+        let _ = shutdown_rx.await;
+    });
+    let server = tokio::spawn(server.into_future());
+
+    shutdown_signal().await;
+    let _ = shutdown_tx.send(());
+    match tokio::time::timeout(Duration::from_secs(config.shutdown_timeout_secs), server).await {
+        Ok(Ok(Ok(()))) => tracing::info!("shutdown complete"),
+        Ok(Ok(Err(error))) => tracing::error!(%error, "server error"),
+        Ok(Err(error)) => tracing::error!(%error, "server task failed"),
+        Err(_) => tracing::warn!("graceful shutdown timed out; exiting"),
     }
     Ok(())
 }

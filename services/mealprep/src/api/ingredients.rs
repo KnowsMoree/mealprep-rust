@@ -1,7 +1,7 @@
 use axum::Json;
+use axum::Router;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use axum::Router;
 use common_errors::Result;
 use mealprep_domain::{Ingredient, Recipe};
 use uuid::Uuid;
@@ -45,9 +45,7 @@ where
     Ok(StatusCode::CREATED)
 }
 
-pub async fn list_recipes<R, C>(
-    State(state): State<AppState<R, C>>,
-) -> Result<Json<Vec<Recipe>>>
+pub async fn list_recipes<R, C>(State(state): State<AppState<R, C>>) -> Result<Json<Vec<Recipe>>>
 where
     R: AppRepositories + Send + Sync + 'static,
     C: AppCache + Send + Sync + 'static,

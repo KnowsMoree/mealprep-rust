@@ -121,7 +121,9 @@ impl AddPriceRequest {
             id: Uuid::new_v4(),
             ingredient_id,
             price,
-            effective_from: self.effective_from.unwrap_or_else(|| Utc::now().naive_utc()),
+            effective_from: self
+                .effective_from
+                .unwrap_or_else(|| Utc::now().naive_utc()),
         })
     }
 }

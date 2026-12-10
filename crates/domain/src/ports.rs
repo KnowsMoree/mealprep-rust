@@ -32,10 +32,7 @@ pub enum CacheError {
 }
 
 pub trait MealPrepRepository {
-    fn insert(
-        &self,
-        prep: &MealPrep,
-    ) -> impl Future<Output = Result<(), RepositoryError>> + Send;
+    fn insert(&self, prep: &MealPrep) -> impl Future<Output = Result<(), RepositoryError>> + Send;
     fn find(
         &self,
         id: Uuid,
@@ -62,10 +59,7 @@ pub trait MealPrepRepository {
         &self,
         day: &MealPrepDay,
     ) -> impl Future<Output = Result<(), RepositoryError>> + Send;
-    fn update(
-        &self,
-        prep: &MealPrep,
-    ) -> impl Future<Output = Result<(), RepositoryError>> + Send;
+    fn update(&self, prep: &MealPrep) -> impl Future<Output = Result<(), RepositoryError>> + Send;
     fn list(
         &self,
         filter: &MealPrepFilter,

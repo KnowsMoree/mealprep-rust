@@ -81,17 +81,14 @@ impl AppConfig {
                         .cloned()
                         .unwrap_or_default(),
                 })?,
-            generation_max_concurrency: usize::try_from(number(
-                "GENERATION_MAX_CONCURRENCY",
-                "4",
-            )?)
-            .map_err(|_| ConfigError::Invalid {
-                key: "GENERATION_MAX_CONCURRENCY",
-                value: map
-                    .get("GENERATION_MAX_CONCURRENCY")
-                    .cloned()
-                    .unwrap_or_default(),
-            })?,
+            generation_max_concurrency: usize::try_from(number("GENERATION_MAX_CONCURRENCY", "4")?)
+                .map_err(|_| ConfigError::Invalid {
+                    key: "GENERATION_MAX_CONCURRENCY",
+                    value: map
+                        .get("GENERATION_MAX_CONCURRENCY")
+                        .cloned()
+                        .unwrap_or_default(),
+                })?,
             cache_ttl_secs: number("CACHE_TTL_SECS", "300")?,
             request_timeout_ms: number("REQUEST_TIMEOUT_MS", "5000")?,
             shutdown_timeout_secs: number("SHUTDOWN_TIMEOUT_SECS", "10")?,
@@ -122,11 +119,13 @@ mod tests {
         assert_eq!(cfg.request_timeout_ms, 5000);
         assert_eq!(cfg.shutdown_timeout_secs, 10);
         assert!(AppConfig::parse([("REDIS_URL", "redis://localhost:6379")]).is_err());
-        assert!(AppConfig::parse([
-            ("DATABASE_URL", "postgres://u:p@localhost/db"),
-            ("REDIS_URL", "redis://localhost:6379"),
-            ("HTTP_PORT", "not-a-number"),
-        ])
-        .is_err());
+        assert!(
+            AppConfig::parse([
+                ("DATABASE_URL", "postgres://u:p@localhost/db"),
+                ("REDIS_URL", "redis://localhost:6379"),
+                ("HTTP_PORT", "not-a-number"),
+            ])
+            .is_err()
+        );
     }
 }

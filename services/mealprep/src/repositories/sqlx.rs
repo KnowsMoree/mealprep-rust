@@ -213,7 +213,11 @@ impl MealPrepRepository for SqlxRepositories {
         Ok(())
     }
 
-    async fn insert_days(&self, prep_id: Uuid, days: &[MealPrepDay]) -> Result<(), RepositoryError> {
+    async fn insert_days(
+        &self,
+        prep_id: Uuid,
+        days: &[MealPrepDay],
+    ) -> Result<(), RepositoryError> {
         for day in days {
             sqlx::query(
                 "INSERT INTO meal_prep_days \

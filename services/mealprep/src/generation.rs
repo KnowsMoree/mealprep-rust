@@ -85,11 +85,8 @@ pub fn propose_menu(
             fresh
         };
 
-        let within_budget = daily_budget.and_then(|daily| {
-            pool.iter()
-                .find(|c| c.cost.as_i64() <= daily)
-                .copied()
-        });
+        let within_budget =
+            daily_budget.and_then(|daily| pool.iter().find(|c| c.cost.as_i64() <= daily).copied());
         let (chosen, over_budget) = match within_budget {
             Some(c) => (c, false),
             None => (pool[0], daily_budget.is_some()),

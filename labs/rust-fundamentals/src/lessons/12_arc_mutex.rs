@@ -16,8 +16,7 @@ pub fn run() -> usize {
     for handle in handles {
         handle.join().unwrap();
     }
-    let total = *counter.lock().unwrap();
-    total
+    *counter.lock().unwrap()
 }
 
 #[cfg(test)]

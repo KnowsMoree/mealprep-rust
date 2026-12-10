@@ -114,11 +114,7 @@ where
 
     async fn generate_menu(&self, prep: MealPrep) -> Result<Vec<MealPrepDay>> {
         let prep_id = prep.id;
-        let snapshot = self
-            .repo
-            .find_snapshot(prep_id)
-            .await
-            .map_err(repo_error)?;
+        let snapshot = self.repo.find_snapshot(prep_id).await.map_err(repo_error)?;
         let recipes = self.repo.list_recipes().await.map_err(repo_error)?;
         // Fetch each recipe's requirements concurrently, bounded by the
         // generation semaphore; day assignment itself stays sequential so the
@@ -185,16 +181,10 @@ where
             .find(|d| d.day_date == date)
             .ok_or_else(|| AppError::not_found("DAY_NOT_FOUND", format!("no day {date}")))?;
 
-        let required = self
-            .repo
-            .ingredients_for(recipe_id)
-            .await
-            .map_err(|_| AppError::not_found("RECIPE_NOT_FOUND", format!("no recipe {recipe_id}")))?;
-        let snapshot = self
-            .repo
-            .find_snapshot(prep_id)
-            .await
-            .map_err(repo_error)?;
+        let required = self.repo.ingredients_for(recipe_id).await.map_err(|_| {
+            AppError::not_found("RECIPE_NOT_FOUND", format!("no recipe {recipe_id}"))
+        })?;
+        let snapshot = self.repo.find_snapshot(prep_id).await.map_err(repo_error)?;
         let cost = estimate_cost(&required, &snapshot)
             .ok_or_else(|| {
                 AppError::bad_request(
@@ -272,11 +262,7 @@ where
 
         let prep = self.load_prep(prep_id).await?;
         let days = self.repo.find_days(prep_id).await.map_err(repo_error)?;
-        let snapshot = self
-            .repo
-            .find_snapshot(prep_id)
-            .await
-            .map_err(repo_error)?;
+        let snapshot = self.repo.find_snapshot(prep_id).await.map_err(repo_error)?;
         let detail = MealPrepDetail {
             prep,
             days,
@@ -331,8 +317,8 @@ where
         }
         let based_on = totals.len();
         let sum: i64 = totals.iter().map(|t| t.as_i64()).sum();
-        let average = Idr::try_from(sum / based_on as i64)
-            .map_err(|e| AppError::internal(e.to_string()))?;
+        let average =
+            Idr::try_from(sum / based_on as i64).map_err(|e| AppError::internal(e.to_string()))?;
         Ok(BudgetSuggestion {
             suggested_budget_idr: Some(average.round_to_thousand()),
             based_on,
@@ -344,7 +330,9 @@ where
             .find(id)
             .await
             .map_err(repo_error)?
-            .ok_or_else(|| AppError::not_found("PREP_NOT_FOUND", format!("meal prep {id} not found")))
+            .ok_or_else(|| {
+                AppError::not_found("PREP_NOT_FOUND", format!("meal prep {id} not found"))
+            })
     }
 
     async fn invalidate(&self, prep_id: Uuid) {
@@ -367,8 +355,7 @@ fn is_over_budget(budget: Option<Idr>, cost: Idr) -> bool {
 }
 
 fn sum_days(days: &[MealPrepDay]) -> Idr {
-    Idr::try_from(days.iter().map(|d| d.estimated_cost.as_i64()).sum::<i64>())
-        .unwrap_or(Idr::ZERO)
+    Idr::try_from(days.iter().map(|d| d.estimated_cost.as_i64()).sum::<i64>()).unwrap_or(Idr::ZERO)
 }
 
 #[cfg(test)]
@@ -426,12 +413,7 @@ mod tests {
         }
     }
 
-    fn sample_day(
-        prep_id: Uuid,
-        date: NaiveDate,
-        status: DayStatus,
-        cost: i64,
-    ) -> MealPrepDay {
+    fn sample_day(prep_id: Uuid, date: NaiveDate, status: DayStatus, cost: i64) -> MealPrepDay {
         MealPrepDay {
             id: Uuid::new_v4(),
             meal_prep_id: prep_id,
@@ -549,7 +531,14 @@ mod tests {
         prep.submitted_at = Some(Utc::now().naive_utc());
         repo.preps.lock().unwrap().insert(prep.id, prep.clone());
         let days: Vec<MealPrepDay> = (0..7)
-            .map(|i| sample_day(prep.id, week_start() + Duration::days(i), DayStatus::Chosen, 2_000))
+            .map(|i| {
+                sample_day(
+                    prep.id,
+                    week_start() + Duration::days(i),
+                    DayStatus::Chosen,
+                    2_000,
+                )
+            })
             .collect();
         repo.days.lock().unwrap().insert(prep.id, days);
 
@@ -574,7 +563,10 @@ mod tests {
         }
 
         let suggestion = service.suggest_budget("owner").await.unwrap();
-        assert_eq!(suggestion.suggested_budget_idr, Some(Idr::try_from(2_000).unwrap()));
+        assert_eq!(
+            suggestion.suggested_budget_idr,
+            Some(Idr::try_from(2_000).unwrap())
+        );
         assert_eq!(suggestion.based_on, 3);
 
         let empty = service.suggest_budget("nobody").await.unwrap();
@@ -614,13 +606,24 @@ mod tests {
         let prep = sample_prep(MealPrepStatus::Draft, None);
         repo.preps.lock().unwrap().insert(prep.id, prep.clone());
         let days: Vec<MealPrepDay> = (0..7)
-            .map(|i| sample_day(prep.id, week_start() + Duration::days(i), DayStatus::Proposed, 1_000))
+            .map(|i| {
+                sample_day(
+                    prep.id,
+                    week_start() + Duration::days(i),
+                    DayStatus::Proposed,
+                    1_000,
+                )
+            })
             .collect();
         repo.days.lock().unwrap().insert(prep.id, days);
 
         service.detail(prep.id).await.unwrap();
         service.detail(prep.id).await.unwrap();
-        assert_eq!(repo.find_days_count(), 1, "second detail must hit the cache");
+        assert_eq!(
+            repo.find_days_count(),
+            1,
+            "second detail must hit the cache"
+        );
         assert_eq!(cache.set_count(), 1);
 
         service

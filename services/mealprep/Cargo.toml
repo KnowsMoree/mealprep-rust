@@ -2,6 +2,7 @@
 name = "mealprep"
 version.workspace = true
 edition.workspace = true
+default-run = "mealprep"
 
 [lib]
 name = "mealprep"

@@ -79,7 +79,9 @@ where
     R: AppRepositories + Send + Sync + 'static,
     C: AppCache + Send + Sync + 'static,
 {
-    Ok(Json(state.service.set_budget(id, request.into_idr()?).await?))
+    Ok(Json(
+        state.service.set_budget(id, request.into_idr()?).await?,
+    ))
 }
 
 pub async fn get_meal_prep<R, C>(
@@ -113,9 +115,7 @@ where
     C: AppCache + Send + Sync + 'static,
 {
     let owner = query.owner.unwrap_or_default();
-    Ok(Json(
-        state.service.suggest_budget(&owner).await?.into(),
-    ))
+    Ok(Json(state.service.suggest_budget(&owner).await?.into()))
 }
 
 /// Register every meal-prep route. The literal `budget-suggestion` path is
@@ -132,11 +132,17 @@ where
             "/api/v1/meal-preps",
             get(list_meal_preps).post(create_meal_prep),
         )
-        .route("/api/v1/meal-preps/budget-suggestion", get(budget_suggestion))
+        .route(
+            "/api/v1/meal-preps/budget-suggestion",
+            get(budget_suggestion),
+        )
         .route("/api/v1/meal-preps/{id}", get(get_meal_prep))
         .route("/api/v1/meal-preps/{id}/menu", get(get_menu))
         .route("/api/v1/meal-preps/{id}/menu/generate", post(generate_menu))
-        .route("/api/v1/meal-preps/{id}/days/{date}/choose", post(choose_day))
+        .route(
+            "/api/v1/meal-preps/{id}/days/{date}/choose",
+            post(choose_day),
+        )
         .route("/api/v1/meal-preps/{id}/submit", post(submit_meal_prep))
         .route("/api/v1/meal-preps/{id}/budget", put(set_budget))
         .with_state(state)
@@ -299,7 +305,10 @@ mod tests {
         let prep = create_prep(&app, None).await;
         let (status, body) = call(
             &app,
-            post(&format!("/api/v1/meal-preps/{}/menu/generate", prep.id), json!({})),
+            post(
+                &format!("/api/v1/meal-preps/{}/menu/generate", prep.id),
+                json!({}),
+            ),
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{body}");
@@ -308,7 +317,10 @@ mod tests {
 
         let (status, body) = call(
             &app,
-            post(&format!("/api/v1/meal-preps/{}/menu/generate", prep.id), json!({})),
+            post(
+                &format!("/api/v1/meal-preps/{}/menu/generate", prep.id),
+                json!({}),
+            ),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
@@ -322,7 +334,10 @@ mod tests {
             let (status, body) = call(
                 &app,
                 post(
-                    &format!("/api/v1/meal-preps/{}/days/{}/choose", prep.id, day.day_date),
+                    &format!(
+                        "/api/v1/meal-preps/{}/days/{}/choose",
+                        prep.id, day.day_date
+                    ),
                     json!({"recipe_id": day.recipe_id}),
                 ),
             )
@@ -348,12 +363,18 @@ mod tests {
         let other = create_prep(&app, None).await;
         call(
             &app,
-            post(&format!("/api/v1/meal-preps/{}/menu/generate", other.id), json!({})),
+            post(
+                &format!("/api/v1/meal-preps/{}/menu/generate", other.id),
+                json!({}),
+            ),
         )
         .await;
         let (status, body) = call(
             &app,
-            post(&format!("/api/v1/meal-preps/{}/submit", other.id), json!({})),
+            post(
+                &format!("/api/v1/meal-preps/{}/submit", other.id),
+                json!({}),
+            ),
         )
         .await;
         assert_eq!(status, StatusCode::CONFLICT);
@@ -367,7 +388,10 @@ mod tests {
         let prep = create_prep(&app, Some(0)).await;
         let (status, body) = call(
             &app,
-            post(&format!("/api/v1/meal-preps/{}/menu/generate", prep.id), json!({})),
+            post(
+                &format!("/api/v1/meal-preps/{}/menu/generate", prep.id),
+                json!({}),
+            ),
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{body}");
@@ -379,7 +403,8 @@ mod tests {
     #[tokio::test]
     async fn missing_prep_returns_404() {
         let (app, _repo) = test_app().await;
-        let (status, body) = call(&app, get(&format!("/api/v1/meal-preps/{}", Uuid::new_v4()))).await;
+        let (status, body) =
+            call(&app, get(&format!("/api/v1/meal-preps/{}", Uuid::new_v4()))).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert_eq!(body["error"]["code"], "PREP_NOT_FOUND");
     }
@@ -387,7 +412,11 @@ mod tests {
     #[tokio::test]
     async fn budget_suggestion_without_history_is_null() {
         let (app, _repo) = test_app().await;
-        let (status, body) = call(&app, get("/api/v1/meal-preps/budget-suggestion?owner=nobody")).await;
+        let (status, body) = call(
+            &app,
+            get("/api/v1/meal-preps/budget-suggestion?owner=nobody"),
+        )
+        .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["suggested_budget_idr"], Value::Null);
         assert_eq!(body["based_on"], 0);

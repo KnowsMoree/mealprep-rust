@@ -63,7 +63,11 @@ impl MealPrepRepository for InMemoryRepositories {
         Ok(())
     }
 
-    async fn insert_days(&self, prep_id: Uuid, days: &[MealPrepDay]) -> Result<(), RepositoryError> {
+    async fn insert_days(
+        &self,
+        prep_id: Uuid,
+        days: &[MealPrepDay],
+    ) -> Result<(), RepositoryError> {
         self.insert_days_calls.fetch_add(1, Ordering::SeqCst);
         let mut stored = self.days.lock().unwrap();
         let entry = stored.entry(prep_id).or_default();
@@ -127,7 +131,7 @@ impl MealPrepRepository for InMemoryRepositories {
             .filter(|p| filter.status.is_none_or(|s| p.status == s))
             .cloned()
             .collect();
-        rows.sort_by(|a, b| b.week_start.cmp(&a.week_start));
+        rows.sort_by_key(|p| std::cmp::Reverse(p.week_start));
         Ok(rows
             .into_iter()
             .skip(filter.offset as usize)
@@ -142,7 +146,7 @@ impl MealPrepRepository for InMemoryRepositories {
             .filter(|p| p.owner == owner && p.status == MealPrepStatus::Submitted)
             .cloned()
             .collect();
-        rows.sort_by(|a, b| b.submitted_at.cmp(&a.submitted_at));
+        rows.sort_by_key(|p| std::cmp::Reverse(p.submitted_at));
         Ok(rows
             .into_iter()
             .take(limit as usize)
