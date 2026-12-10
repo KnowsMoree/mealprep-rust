@@ -1020,6 +1020,7 @@ dependencies = [
  "common-config",
  "common-errors",
  "common-telemetry",
+ "dotenvy",
  "http-body-util",
  "mealprep-domain",
  "redis",

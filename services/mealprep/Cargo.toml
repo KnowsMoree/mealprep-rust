@@ -18,6 +18,7 @@ clap.workspace = true
 common-config.workspace = true
 common-errors.workspace = true
 common-telemetry.workspace = true
+dotenvy.workspace = true
 mealprep-domain.workspace = true
 redis.workspace = true
 serde.workspace = true

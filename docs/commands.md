@@ -15,8 +15,9 @@ Every command you need for this workspace, in one place. Commands run from the r
 cp .env.example .env
 ```
 
-`.env` is a reference file: the service reads **process** environment variables, it does not
-load `.env` by itself. Export what you need, or rely on the shell defaults:
+The `mealprep` service and the `admin` CLI load `.env` automatically at startup (via
+`dotenvy`); real environment variables still take precedence. Export a value when you want
+to override the file:
 
 ```bash
 export DATABASE_URL=postgres://mealprep:mealprep@localhost:5432/mealprep_rust

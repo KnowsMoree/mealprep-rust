@@ -16,6 +16,8 @@ use tower_http::trace::TraceLayer;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Load .env when present; real environment variables still win.
+    let _ = dotenvy::dotenv();
     let config = Arc::new(AppConfig::from_env()?);
     init_tracing(&config.log_filter, config.log_json);
 

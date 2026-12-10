@@ -149,8 +149,10 @@ bounded `JoinSet` → score deterministically → insert days in one transaction
 
 ## Configuration reference
 
-All keys are env-only, parsed once in `AppConfig::parse` (a pure key/value function, so tests
-never touch the environment). `DATABASE_URL` and `REDIS_URL` are required.
+All keys come from the process environment, parsed once in `AppConfig::parse` (a pure
+key/value function, so tests never touch the environment). The binaries load a local `.env`
+at startup via `dotenvy`, and real environment variables win over it. `DATABASE_URL` and
+`REDIS_URL` are required.
 
 | Key | Default | Validation |
 |---|---|---|
