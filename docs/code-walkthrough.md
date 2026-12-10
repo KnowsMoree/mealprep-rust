@@ -3,6 +3,11 @@
 Every roadmap topic and the exact code that demonstrates it. Symbols are named instead of
 line numbers so the doc survives edits.
 
+For an exhaustive map of Rust language rules (mutability, ownership, borrowing, lifetimes,
+traits, `Send`, `Arc`/`Mutex`, …) to exact files and symbols, see
+[`docs/rust-concepts.md`](rust-concepts.md). For the HTTP contract, see
+[`docs/api.md`](api.md) and [`docs/openapi.yaml`](openapi.yaml).
+
 ## Read the code in this order
 
 1. `crates/config/src/lib.rs` — `AppConfig`, `ConfigError`
