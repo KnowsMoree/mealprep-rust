@@ -10,10 +10,12 @@ use common_errors::{AppError, Result};
 use mealprep_domain::{
     BudgetSuggestion, Cache, DayStatus, IdempotencyStore, Idr, Ingredient, IngredientPrice,
     IngredientRepository, MealPrep, MealPrepDay, MealPrepDetail, MealPrepFilter,
-    MealPrepRepository, MealPrepStatus, Recipe, RecipeRepository, RepositoryError,
+    MealPrepRepository, MealPrepStatus, Recipe, RecipeIngredient, RecipeRepository,
+    RepositoryError,
 };
 use uuid::Uuid;
 
+use crate::generation::coordinator::GenerationCoordinator;
 use crate::generation::{GenerationError, estimate_cost, propose_menu};
 
 /// Everything needed to start a meal prep.
@@ -28,15 +30,22 @@ pub struct MealPrepService<R, C> {
     repo: Arc<R>,
     cache: Arc<C>,
     config: Arc<AppConfig>,
+    coordinator: GenerationCoordinator,
 }
 
 impl<R, C> MealPrepService<R, C>
 where
-    R: MealPrepRepository + IngredientRepository + RecipeRepository,
-    C: Cache + IdempotencyStore,
+    R: MealPrepRepository + IngredientRepository + RecipeRepository + Send + Sync + 'static,
+    C: Cache + IdempotencyStore + Send + Sync + 'static,
 {
     pub fn new(repo: Arc<R>, cache: Arc<C>, config: Arc<AppConfig>) -> Self {
-        Self { repo, cache, config }
+        let coordinator = GenerationCoordinator::new(config.generation_max_concurrency);
+        Self {
+            repo,
+            cache,
+            config,
+            coordinator,
+        }
     }
 
     /// Start a draft prep and freeze the available ingredients and prices.
@@ -66,8 +75,14 @@ where
     }
 
     /// Propose seven days. Idempotent: an existing full menu is returned as-is,
-    /// and a concurrent caller holding the lease never scores twice.
+    /// and concurrent callers for one prep coalesce through the coordinator.
     pub async fn generate(&self, prep_id: Uuid) -> Result<Vec<MealPrepDay>> {
+        self.coordinator
+            .run_once(prep_id, self.generate_inner(prep_id))
+            .await
+    }
+
+    async fn generate_inner(&self, prep_id: Uuid) -> Result<Vec<MealPrepDay>> {
         let prep = self.load_prep(prep_id).await?;
         if prep.status == MealPrepStatus::Submitted {
             return Err(AppError::conflict(
@@ -105,15 +120,24 @@ where
             .await
             .map_err(repo_error)?;
         let recipes = self.repo.list_recipes().await.map_err(repo_error)?;
-        let mut requirements = HashMap::new();
-        for recipe in &recipes {
-            let required = self
-                .repo
-                .ingredients_for(recipe.id)
-                .await
-                .map_err(repo_error)?;
-            requirements.insert(recipe.id, required);
-        }
+        // Fetch each recipe's requirements concurrently, bounded by the
+        // generation semaphore; day assignment itself stays sequential so the
+        // "don't repeat a recipe" rule sees the days already assigned.
+        let repo = self.repo.clone();
+        let requirements: HashMap<Uuid, Vec<RecipeIngredient>> = self
+            .coordinator
+            .bounded_map(recipes.clone(), move |recipe: Recipe| {
+                let repo = repo.clone();
+                async move {
+                    let required = repo.ingredients_for(recipe.id).await;
+                    (recipe.id, required)
+                }
+            })
+            .await
+            .into_iter()
+            .map(|(id, required)| required.map(|items| (id, items)))
+            .collect::<std::result::Result<HashMap<_, _>, _>>()
+            .map_err(repo_error)?;
 
         let dates: Vec<NaiveDate> = (0..7)
             .map(|i| prep.week_start + Duration::days(i))
@@ -556,6 +580,30 @@ mod tests {
         let empty = service.suggest_budget("nobody").await.unwrap();
         assert_eq!(empty.suggested_budget_idr, None);
         assert_eq!(empty.based_on, 0);
+    }
+
+    #[tokio::test]
+    async fn concurrent_generate_produces_seven_days() {
+        let (service, repo, _cache) = build();
+        let ingredient = Uuid::new_v4();
+        seed_ingredient(&repo, ingredient, 1_000).await;
+        seed_recipe(&repo, Uuid::new_v4(), "nasi goreng", ingredient, 1).await;
+        let prep = service
+            .initiate(InitiateInput {
+                owner: "owner".into(),
+                week_start: week_start(),
+                budget: None,
+                region: "id".into(),
+            })
+            .await
+            .unwrap();
+
+        let (first, second) = tokio::join!(service.generate(prep.id), service.generate(prep.id));
+        assert!(first.is_ok());
+        assert!(second.is_ok());
+        assert_eq!(repo.insert_days_count(), 1, "two callers, one insert");
+        let rows = repo.find_days(prep.id).await.unwrap();
+        assert_eq!(rows.len(), 7);
     }
 
     #[tokio::test]

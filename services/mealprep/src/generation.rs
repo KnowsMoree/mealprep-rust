@@ -1,6 +1,8 @@
 //! Pure menu generation: cost estimation and seven-day proposal scoring.
 //! No I/O here, so it is cheap to unit test.
 
+pub mod coordinator;
+
 use std::collections::{HashMap, HashSet};
 
 use chrono::NaiveDate;
